@@ -637,6 +637,8 @@ async fn verify_logout(f: &Fixture, alice: &Browser) {
 
 mod relay;
 
+mod a6_queue_http;
+
 mod streaming;
 
 mod reconnect_process;
