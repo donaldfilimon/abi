@@ -1,5 +1,5 @@
 use super::*;
-use crate::{PairRequest, Relay, RelayLimits};
+use crate::{EnrollmentKind, PairRequest, Relay, RelayLimits};
 use ed25519_dalek::Signer as _;
 
 fn identity(subject: &str) -> VerifiedIdentity {
@@ -30,6 +30,7 @@ fn pair_node(store: &mut Authority, account: &Account, seed: u8, now: i64) -> St
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: None,
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["model.infer".into()],
             },
             now,

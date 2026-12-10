@@ -1,5 +1,7 @@
 //! Explicit local enrollment client. No automatic approval or workload dispatch.
-use abi_control_plane::{NodeCertificate, NodeChallenge, PairClaim, PairRequest, PairTicket};
+use abi_control_plane::{
+    EnrollmentKind, NodeCertificate, NodeChallenge, PairClaim, PairRequest, PairTicket,
+};
 use ed25519_dalek::{Signer as _, SigningKey};
 use oauth2::reqwest;
 use serde::de::DeserializeOwned;
@@ -39,6 +41,7 @@ async fn main() -> Result<()> {
     let request = PairRequest {
         public_key: key.verifying_key().to_bytes(),
         encryption_public_key: Some(encryption.public_key()),
+        kind: EnrollmentKind::Tenant,
         capabilities: vec![capability.into()],
     };
     let ticket: PairTicket = response(

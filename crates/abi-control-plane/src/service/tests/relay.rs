@@ -1,8 +1,8 @@
 //! Actual outbound TCP relay acceptance with two verified sessions and user runtimes.
 use super::*;
 use crate::{
-    InferenceJob, JobView, NodeCertificate, PairRequest, RelayClient, RelayKey, RelayRuntime,
-    prepare_job,
+    EnrollmentKind, InferenceJob, JobView, NodeCertificate, PairRequest, RelayClient, RelayKey,
+    RelayRuntime, prepare_job,
 };
 use abi_worker::{FileControlStore, FileControlStoreLimits, JobResult};
 pub(super) async fn enroll(
@@ -33,6 +33,7 @@ pub(super) async fn enroll(
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: Some(enc.public_key()),
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["model.infer".into()],
             },
             time,
