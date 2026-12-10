@@ -1,21 +1,11 @@
-//! Governed, single-shot desktop application activation (macOS).
+//! Governed, single-shot desktop application adapters (macOS catalog).
 //!
-//! The approval binds one exact reverse-DNS bundle identifier: the compiled
-//! source's resource digest must commit to it, and the executed call input must
-//! equal `{"bundle_id": <approved>}` after JSON parsing. The executor first
-//! reads the frontmost application (a backend that is unsupported or denied
-//! refuses here, before any effect), then calls [`DesktopBackend::activate`] at
-//! most once and verifies the postcondition `desktop.frontmost_matches` by
-//! reading the frontmost application again (at most 20 polls, 100 ms apart).
-//! An unverified activation is reported as a failure and never retried.
-//!
-//! Only that verification produces postcondition evidence: the executor
-//! records a receipt, and the decorator from [`GovernedDesktopExecutor::observation_handle`]
-//! answers `desktop.frontmost_matches` from it, never from an upstream claim.
-//!
-//! This adapter activates applications only. Screen capture, pointer and text
-//! input are not part of it, and a local pass is not signed-distribution or
-//! other-platform evidence.
+//! Activate remains the original exact-bundle path. The finite catalog adds
+//! inspect (frontmost report), capture (window bytes as digest+size), exact
+//! click and exact text entry. Each op binds one compiled source and refuses
+//! focus/target mismatch or native permission denial before any effect.
+//! Capture, click and type stay honest `Unsupported` on macOS until a pinned
+//! safe tool exists; fake backends cover the contract on every platform.
 pub use crate::adapter_receipt::{ReceiptFacts, ReceiptObservationHandle};
 use crate::{
     GovernedLiveExecutor, ToolExecutionContext, ToolExecutionError, ToolOutput,
@@ -27,10 +17,14 @@ use abi_capability::{
     lifecycle::PreparedExecution,
     source::{AdapterBinding, CompiledSource, PackageSource, ResidencyPolicy},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
-use std::{sync::Arc, thread, time::Duration};
+use std::sync::Arc;
+
+mod capture;
+mod common;
+mod inspect;
+mod pointer;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -39,12 +33,16 @@ pub use macos::MacDesktop;
 #[cfg(not(target_os = "macos"))]
 pub use unsupported::MacDesktop;
 
+pub use capture::{ApprovedCapture, GovernedDesktopCaptureExecutor};
+pub use inspect::{GovernedDesktopInspectExecutor, resource_digest as inspect_resource_digest};
+pub use pointer::{
+    ApprovedClick, ApprovedType, GovernedDesktopClickExecutor, GovernedDesktopTypeExecutor,
+};
+
 const TOOL: &str = "desktop_activate";
 const SOURCE_ID: &str = "abi.desktop.activate";
 const SOURCE_VERSION: &str = "1.0.0";
 const POSTCONDITION: &str = "desktop.frontmost_matches";
-const MAX_POLLS: u32 = 20;
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Why a desktop backend could not observe or act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +55,31 @@ pub enum DesktopError {
     Failed,
 }
 
-/// Observes and activates desktop applications.
+/// Exact verified UI target: approved bundle plus an opaque element id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopTarget {
+    /// Reverse-DNS bundle identifier that must be frontmost.
+    pub bundle_id: String,
+    /// Stable element identifier within that application.
+    pub element_id: String,
+}
+
+impl DesktopTarget {
+    /// Canonical JSON for this target.
+    #[must_use]
+    pub fn input_value(&self) -> serde_json::Value {
+        json!({
+            "bundle_id": self.bundle_id,
+            "element_id": self.element_id,
+        })
+    }
+
+    fn well_formed(&self) -> bool {
+        valid_bundle_id(&self.bundle_id) && valid_element_id(&self.element_id)
+    }
+}
+
+/// Observes and activates desktop applications; catalog ops default to unsupported.
 pub trait DesktopBackend {
     /// Bundle identifier of the frontmost application.
     ///
@@ -71,6 +93,30 @@ pub trait DesktopBackend {
     ///
     /// A [`DesktopError`] when the activation request fails.
     fn activate(&mut self, bundle_id: &str) -> Result<(), DesktopError>;
+    /// Capture pixels for `window_id`. Defaults to [`DesktopError::Unsupported`].
+    ///
+    /// # Errors
+    ///
+    /// A [`DesktopError`] when capture is unavailable or refused.
+    fn capture_window(&mut self, _window_id: &str) -> Result<Vec<u8>, DesktopError> {
+        Err(DesktopError::Unsupported)
+    }
+    /// Click an exact verified target. Defaults to [`DesktopError::Unsupported`].
+    ///
+    /// # Errors
+    ///
+    /// A [`DesktopError`] when the click cannot be applied.
+    fn click(&mut self, _target: &DesktopTarget) -> Result<(), DesktopError> {
+        Err(DesktopError::Unsupported)
+    }
+    /// Type `text` into an exact verified target. Defaults to unsupported.
+    ///
+    /// # Errors
+    ///
+    /// A [`DesktopError`] when text entry cannot be applied.
+    fn type_text(&mut self, _target: &DesktopTarget, _text: &str) -> Result<(), DesktopError> {
+        Err(DesktopError::Unsupported)
+    }
 }
 
 /// True for a reverse-DNS bundle identifier: 3..=255 bytes of `[A-Za-z0-9.-]`,
@@ -91,10 +137,25 @@ pub fn valid_bundle_id(value: &str) -> bool {
         })
 }
 
+/// True for a closed element id: 1..=256 bytes of `[A-Za-z0-9._:-]`.
+#[must_use]
+pub fn valid_element_id(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+
+/// True for a closed window id (same charset as element ids).
+#[must_use]
+pub fn valid_window_id(value: &str) -> bool {
+    valid_element_id(value)
+}
+
 /// Versioned resource commitment the compiled source must carry for `bundle_id`.
 #[must_use]
 pub fn resource_digest(bundle_id: &str) -> Digest {
-    commitment(&("abi.desktop.approved.v1", input_value(bundle_id)))
+    common::commitment(&("abi.desktop.approved.v1", input_value(bundle_id)))
 }
 
 /// Sealed activation executor bound to one approved bundle and compiled source.
@@ -129,7 +190,7 @@ impl<B: DesktopBackend> GovernedDesktopExecutor<B> {
             || src.id != SOURCE_ID
             || src.version != SOURCE_VERSION
             || src.resource_scope.resource_digest != resource_digest(&approved_bundle_id)
-            || src.adapter_bindings != [adapter()]
+            || src.adapter_bindings != [common::adapter()]
             || src.input_schema != input_schema()
             || src.output_schema != output_schema()
             || src.side_effect != SideEffect::PlatformWrite
@@ -144,13 +205,13 @@ impl<B: DesktopBackend> GovernedDesktopExecutor<B> {
             || !src.postconditions.contains(POSTCONDITION)
             || !src.receipt_requirements.require_postcondition_evidence
         {
-            return Err(error("desktop_source_mismatch"));
+            return Err(common::error("desktop_source_mismatch"));
         }
         let receipts = Receipts::new(
             POSTCONDITION,
             src.clone(),
             source.package().digest,
-            commitment(&input_value(&approved_bundle_id)),
+            common::commitment(&input_value(&approved_bundle_id)),
             Arc::clone(&clock),
         );
         Ok(Self {
@@ -178,98 +239,11 @@ impl<B: DesktopBackend> GovernedDesktopExecutor<B> {
     pub const fn activations(&self) -> u32 {
         self.activations
     }
-
-    fn bound(
-        &self,
-        call: &ToolCall,
-        request: &Request,
-        source: &CompiledSource,
-        prepared: &PreparedExecution,
-    ) -> bool {
-        let input = input_value(&self.approved);
-        let id = commitment(&(
-            "abi.host.execution.v2",
-            &request.attempt_id,
-            &request.principal,
-            &request.scope,
-            &request.capability_id,
-            &request.capability_version,
-            &call.id,
-            &call.name,
-        ));
-        let binding = prepared.binding();
-        request.computed_digest() == request.request_digest
-            && request.package_digest == self.package
-            && request.scope == self.source.resource_scope
-            && request.capability_id == self.source.id
-            && request.capability_version == self.source.version
-            && request.parameter_digest == commitment(&input)
-            && source.source() == &self.source
-            && source.package().digest == self.package
-            && source.schema_digest() == self.schema
-            && call.name == TOOL
-            && !call.id.is_empty()
-            && call.id.len() <= 128
-            && call
-                .id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
-            && call.input.len() <= self.source.budgets.max_input_bytes as usize
-            && serde_json::from_str::<serde_json::Value>(&call.input).ok() == Some(input)
-            && prepared.execution_id() == id
-            && request.call_id == id.to_string().trim_start_matches("sha256:")
-            && binding.request_digest == request.request_digest
-            && binding.package_digest == self.package
-            && binding.schema_digest == self.schema
-            && binding.principal_digest == commitment(&request.principal)
-            && binding.scope_digest == commitment(&request.scope)
-            && binding.compensation_origin.is_none()
-            && binding.required_approval >= ApprovalLevel::A1Actor
-            && binding.required_approval
-                >= self
-                    .source
-                    .approval_policy
-                    .max(self.source.confirmation_policy)
-            && binding.policy_digest
-                == commitment(&(
-                    "abi.policy.v1",
-                    &request.policy_version,
-                    &request.guild_constitution_version,
-                    &request.safety_policy_version,
-                    request.revocation_epoch,
-                ))
-    }
-
-    fn live(&self, context: ToolExecutionContext<'_>) -> bool {
-        self.clock.now_ms() < self.source.expiration_criteria.expires_at_ms
-            && !context.should_stop()
-    }
-
-    /// Poll the frontmost application until it is the approved bundle; the
-    /// number of the matching poll, or `None` when it never matched.
-    fn verify_frontmost(&mut self, context: ToolExecutionContext<'_>) -> Option<u32> {
-        for poll in 0..MAX_POLLS {
-            if poll > 0 {
-                if context.should_stop() {
-                    return None;
-                }
-                thread::sleep(POLL_INTERVAL);
-            }
-            if self
-                .backend
-                .frontmost_bundle_id()
-                .is_ok_and(|front| front == self.approved)
-            {
-                return Some(poll);
-            }
-        }
-        None
-    }
 }
 
 impl<B: DesktopBackend> GovernedLiveExecutor for GovernedDesktopExecutor<B> {
     fn binding(&self) -> AdapterBinding {
-        adapter()
+        common::adapter()
     }
     fn execute(
         &mut self,
@@ -280,40 +254,55 @@ impl<B: DesktopBackend> GovernedLiveExecutor for GovernedDesktopExecutor<B> {
         context: ToolExecutionContext<'_>,
     ) -> Result<ToolOutput, ToolExecutionError> {
         if self.attempted {
-            return Err(error("desktop_already_attempted"));
+            return Err(common::error("desktop_already_attempted"));
         }
         self.receipts.clear();
-        if !self.bound(call, request, source, prepared) || context.should_stop() {
-            return Err(error("desktop_binding_refused"));
+        let input = input_value(&self.approved);
+        if !common::call_bound(
+            TOOL,
+            &input,
+            &self.source,
+            self.package,
+            self.schema,
+            call,
+            request,
+            source,
+            prepared,
+        ) || context.should_stop()
+        {
+            return Err(common::error("desktop_binding_refused"));
         }
-        if !self.live(context) {
-            return Err(error("desktop_stopped"));
+        if !common::live(&self.clock, &self.source, context) {
+            return Err(common::error("desktop_stopped"));
         }
         // Probe before the effect: an unusable backend refuses with no activation.
-        self.backend.frontmost_bundle_id().map_err(backend_error)?;
-        if !self.live(context) {
-            return Err(error("desktop_stopped"));
+        self.backend
+            .frontmost_bundle_id()
+            .map_err(common::backend_error)?;
+        if !common::live(&self.clock, &self.source, context) {
+            return Err(common::error("desktop_stopped"));
         }
         // Consume before the effect: whatever happens next, never again.
         self.attempted = true;
         self.activations += 1;
         self.backend.activate(&self.approved).map_err(|failure| {
             if failure == DesktopError::Failed {
-                error("desktop_activation_uncertain")
+                common::error("desktop_activation_uncertain")
             } else {
-                backend_error(failure)
+                common::backend_error(failure)
             }
         })?;
-        let Some(poll) = self.verify_frontmost(context) else {
-            return Err(error("desktop_frontmost_unverified"));
+        let Some(poll) = common::verify_frontmost(&mut self.backend, &self.approved, context)
+        else {
+            return Err(common::error("desktop_frontmost_unverified"));
         };
         let payload = output(&self.approved);
         if payload.len() > self.source.budgets.max_output_bytes as usize {
-            return Err(error("desktop_output_limit"));
+            return Err(common::error("desktop_output_limit"));
         }
         self.receipts.record(
             request.request_digest,
-            commitment(&(
+            common::commitment(&(
                 "abi.desktop.receipt.v1",
                 request.request_digest,
                 prepared.execution_id(),
@@ -327,24 +316,11 @@ impl<B: DesktopBackend> GovernedLiveExecutor for GovernedDesktopExecutor<B> {
     }
 }
 
-fn backend_error(failure: DesktopError) -> ToolExecutionError {
-    error(match failure {
-        DesktopError::Unsupported => "desktop_unsupported",
-        DesktopError::PermissionDenied => "desktop_permission_denied",
-        DesktopError::Failed => "desktop_observation_failed",
-    })
-}
 fn input_value(bundle_id: &str) -> serde_json::Value {
     json!({ "bundle_id": bundle_id })
 }
 fn output(bundle_id: &str) -> String {
     json!({ "bundle_id": bundle_id, "frontmost": true }).to_string()
-}
-fn adapter() -> AdapterBinding {
-    AdapterBinding {
-        adapter_id: "abi.desktop".into(),
-        api_version: "1".into(),
-    }
 }
 fn input_schema() -> serde_json::Value {
     json!({
@@ -361,14 +337,6 @@ fn output_schema() -> serde_json::Value {
         "required":["bundle_id","frontmost"],
         "additionalProperties":false
     })
-}
-fn error(code: &'static str) -> ToolExecutionError {
-    ToolExecutionError::new(code)
-}
-fn commitment<T: Serialize>(value: &T) -> Digest {
-    Digest::from_bytes(
-        Sha256::digest(serde_json::to_vec(value).expect("closed desktop commitment")).into(),
-    )
 }
 
 #[cfg(not(target_os = "macos"))]
