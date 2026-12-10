@@ -143,7 +143,8 @@ fn complete_and_assert_views(
     let result_a: JobResult = serde_json::from_slice(&bytes_a).unwrap();
     assert!(result_a.verify_digest());
     assert!(
-        String::from_utf8_lossy(&result_a.chunks[0].bytes).contains("private-tenant-content-canary")
+        String::from_utf8_lossy(&result_a.chunks[0].bytes)
+            .contains("private-tenant-content-canary")
     );
     assert!(
         f.reply
@@ -210,8 +211,7 @@ fn a6_queue_exhaustion_is_per_account_and_peer_independent() {
     let bob_ids = fill_queued(&mut f, false, 10);
     let bob_overflow = submission(&f, &f.bob, &f.node_b);
     assert!(matches!(
-        f.relay
-            .submit(&mut f.authority, &f.bob, bob_overflow, 101),
+        f.relay.submit(&mut f.authority, &f.bob, bob_overflow, 101),
         Err(Error::Full)
     ));
     let mut stolen = submission(&f, &f.alice, &f.node_a);
