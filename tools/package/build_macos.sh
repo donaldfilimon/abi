@@ -17,8 +17,8 @@
 #
 # The tree must have no tracked changes (untracked or ignored scratch is
 # allowed), so the package revision describes what was built. Files are copied
-# to a temporary name and renamed, never rewritten in place. Signing,
-# notarization and Linux/Windows packages are out of scope.
+# to a temporary name and renamed, never rewritten in place. Signing and
+# notarization stay external (see also build_linux.sh / build_windows.sh).
 set -eu
 
 TARGET=aarch64-apple-darwin
