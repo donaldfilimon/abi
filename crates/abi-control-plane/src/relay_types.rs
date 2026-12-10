@@ -22,7 +22,8 @@ pub struct JobBinding {
     pub tenant_id: String,
     /// Exact enrolled user node.
     pub node_id: String,
-    /// Exact enrolled capability: model.infer, or tool.execute with durable delivery.
+    /// Exact enrolled capability: private `model.infer`/`tool.execute`, or operator
+    /// `operator.train`/`operator.eval`. Cross-class routing is refused.
     pub capability: String,
     /// Exclusive Unix deadline; maximum five minutes ahead.
     pub expires_at: i64,

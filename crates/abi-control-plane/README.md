@@ -115,9 +115,11 @@ provider redirects, or callback return URLs are trusted.
 | `POST /v1/nodes/{id}/revoke` | Owning account plus CSRF; other tenants are refused |
 | `POST /v1/nodes/authenticate` | Node-signed `abi.node-proof.v1` nonce preview; current account/credential/revocation checked transactionally, then nonce use recorded |
 
-Pairings expire after 5 minutes. Capabilities are a private-workload allowlist
-(`memory.retrieve`, `model.infer`, `tool.execute`, `tool.script`), not operator training-pool
-membership. Enrollment approval does not approve any future tool execution.
+Pairings expire after 5 minutes. `PairRequest.kind` selects a closed capability
+set: tenant (default) admits `memory.retrieve`, `model.infer`, `tool.execute`,
+`tool.script`; operator admits only `operator.train` and `operator.eval`.
+Cross-class enrollment and relay routing are refused. Enrollment approval does
+not approve any future tool execution.
 Node nonces are unpredictable, at least 32 characters, expire within 60 seconds,
 and are signed over the protocol, audience, node, nonce and expiry. At most
 64 successful nonces per node may be retained during that window. Unverified

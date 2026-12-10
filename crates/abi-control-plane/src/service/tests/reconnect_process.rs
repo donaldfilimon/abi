@@ -426,6 +426,7 @@ fn seeded_at(time: i64) -> (tempfile::TempDir, ChildConfig, Submission, RelayKey
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: Some(encryption.public_key()),
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["model.infer".into()],
             },
             time,

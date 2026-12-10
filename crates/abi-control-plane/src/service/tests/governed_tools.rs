@@ -196,6 +196,7 @@ fn enroll_tool(
             &crate::PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: Some(encryption.public_key()),
+                kind: crate::EnrollmentKind::Tenant,
                 capabilities: vec!["tool.execute".into()],
             },
             seconds,

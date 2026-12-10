@@ -45,6 +45,52 @@ pub(crate) struct Session {
     pub token: String,
     pub csrf: String,
 }
+/// Enrollment class: tenant-private workloads versus operator train/eval pool.
+///
+/// Tenant is omitted from signed JSON so existing credentials keep verifying.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrollmentKind {
+    /// Private tenant node; admits model/memory/tool capabilities only.
+    #[default]
+    Tenant,
+    /// Operator public train/eval pool; admits `operator.train` / `operator.eval` only.
+    Operator,
+}
+impl EnrollmentKind {
+    /// True when this is the default tenant class (omitted from wire/signing form).
+    #[must_use]
+    pub const fn is_tenant(&self) -> bool {
+        matches!(self, Self::Tenant)
+    }
+    /// Closed capability set admitted by this enrollment class.
+    #[must_use]
+    pub fn admits(self, capability: &str) -> bool {
+        match self {
+            Self::Tenant => matches!(
+                capability,
+                "model.infer" | "memory.retrieve" | "tool.script" | "tool.execute"
+            ),
+            Self::Operator => matches!(capability, "operator.train" | "operator.eval"),
+        }
+    }
+    /// Relay-admissible job capabilities for this enrollment class.
+    #[must_use]
+    pub fn admits_relay_job(self, capability: &str) -> bool {
+        match self {
+            Self::Tenant => matches!(capability, "model.infer" | "tool.execute"),
+            Self::Operator => matches!(capability, "operator.train" | "operator.eval"),
+        }
+    }
+}
+/// True when a job capability may be submitted on the relay (any class).
+#[must_use]
+pub fn is_relay_capability(capability: &str) -> bool {
+    matches!(
+        capability,
+        "model.infer" | "tool.execute" | "operator.train" | "operator.eval"
+    )
+}
 /// Request made by an unpaired node. The private key stays on the node.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,7 +100,10 @@ pub struct PairRequest {
     /// Optional X25519 relay key. Legacy nodes without it cannot accept encrypted jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption_public_key: Option<[u8; 32]>,
-    /// Requested private workload capabilities, sorted and unique.
+    /// Enrollment class selecting the closed capability allowlist.
+    #[serde(default, skip_serializing_if = "EnrollmentKind::is_tenant")]
+    pub kind: EnrollmentKind,
+    /// Requested capabilities for `kind`, sorted and unique.
     pub capabilities: Vec<String>,
 }
 /// One-time browser code and private node polling secret.
@@ -86,6 +135,9 @@ pub struct PairClaim {
     /// Optional X25519 relay key. Legacy nodes without it cannot accept encrypted jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption_public_key: Option<[u8; 32]>,
+    /// Enrollment class bound at pairing; omitted for legacy tenant credentials.
+    #[serde(default, skip_serializing_if = "EnrollmentKind::is_tenant")]
+    pub kind: EnrollmentKind,
     /// Approved capabilities.
     pub capabilities: Vec<String>,
     /// Exclusive Unix expiry.

@@ -231,4 +231,6 @@ fn count(tx: &Transaction<'_>, table: &str) -> Result<i64> {
 #[cfg(all(test, unix))]
 mod metrics_tests;
 #[cfg(all(test, unix))]
+mod operator_enrollment_tests;
+#[cfg(all(test, unix))]
 mod tests;
