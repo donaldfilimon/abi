@@ -92,7 +92,11 @@ fn metrics_contain_no_identifiers() {
     let node = pair_node(&mut store, &alice, 9, 101);
     Relay::open(&mut store, RelayLimits::default(), 102).unwrap();
     insert_job(&store, "job-id-5c1d", &alice, &node, "dispatched");
-    let json = serde_json::to_string(&store.operator_metrics(103, 1_000).unwrap()).unwrap();
+    let json = store
+        .operator_metrics(103, 1_000)
+        .unwrap()
+        .export_json()
+        .unwrap();
     for secret in [
         alice.account_id.as_str(),
         alice.tenant_id.as_str(),
@@ -120,4 +124,25 @@ fn expired_sessions_and_old_audit_are_excluded() {
     assert!(m.audit_events.is_empty());
     assert!(m.jobs.is_empty());
     assert_eq!(m.audit_window_secs, 1_000);
+}
+
+#[test]
+fn audit_outside_configured_retention_window_is_excluded() {
+    let (_dir, mut store) = open();
+    let alice = store.account(&identity("alice"), 100).unwrap();
+    store.new_session(&alice, 100).unwrap();
+    let outside = store.operator_metrics(160, 50).unwrap();
+    assert!(outside.audit_events.is_empty());
+    assert_eq!(outside.audit_window_secs, 50);
+    let inside = store.operator_metrics(160, 100).unwrap();
+    assert_eq!(inside.audit_events.get("session.created"), Some(&1));
+    assert_eq!(inside.audit_window_secs, 100);
+}
+
+#[test]
+fn parse_audit_window_secs_requires_positive() {
+    assert_eq!(crate::parse_audit_window_secs(86_400), Some(86_400));
+    assert_eq!(crate::parse_audit_window_secs(1), Some(1));
+    assert_eq!(crate::parse_audit_window_secs(0), None);
+    assert_eq!(crate::parse_audit_window_secs(-1), None);
 }

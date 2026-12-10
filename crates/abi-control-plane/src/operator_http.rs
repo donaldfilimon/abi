@@ -1,6 +1,6 @@
 //! Content-free health and operator metrics. Metrics need a configured operator token digest.
 use crate::{
-    Error, OperatorMetrics, Result,
+    DEFAULT_AUDIT_WINDOW_SECS, Error, OperatorMetrics, Result,
     service::{App, now},
 };
 use axum::{
@@ -14,15 +14,22 @@ use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Operator metrics window: one day of audit events.
-const WINDOW_SECS: i64 = 86_400;
-
-/// Operator-only state: the token digest (absent disables metrics) and a process-local
-/// count of `401` responses.
-#[derive(Default)]
+/// Operator-only state: the token digest (absent disables metrics), audit retention
+/// window, and a process-local count of `401` responses.
 pub(crate) struct Operator {
     pub(crate) digest: Option<[u8; 32]>,
     pub(crate) denied: AtomicU64,
+    pub(crate) audit_window_secs: i64,
+}
+
+impl Default for Operator {
+    fn default() -> Self {
+        Self {
+            digest: None,
+            denied: AtomicU64::new(0),
+            audit_window_secs: DEFAULT_AUDIT_WINDOW_SECS,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -87,11 +94,12 @@ async fn metrics(State(app): State<App>, headers: HeaderMap) -> Result<Response>
         return Err(Error::Denied);
     }
     let authority = app.authority.clone();
+    let window = app.operator.audit_window_secs;
     let metrics = tokio::task::spawn_blocking(move || {
         authority
             .lock()
             .map_err(|_| Error::Unavailable)?
-            .operator_metrics(now()?, WINDOW_SECS)
+            .operator_metrics(now()?, window)
     })
     .await
     .map_err(|_| Error::Unavailable)??;

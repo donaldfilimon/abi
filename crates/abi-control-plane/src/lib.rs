@@ -2,14 +2,18 @@
 
 mod authority;
 mod metrics;
-pub use metrics::OperatorMetrics;
+pub use metrics::{DEFAULT_AUDIT_WINDOW_SECS, OperatorMetrics, parse_audit_window_secs};
+mod alerts;
+pub use alerts::{AlertCode, AlertThresholds, OperatorAlert, evaluate_alerts, export_alerts_json};
 mod enrollment;
 mod oidc;
 mod private;
 mod service;
 mod types;
 pub use oidc::OidcConfig;
-pub use service::{router, router_with_limits, router_with_operator};
+pub use service::{
+    OperatorOptions, router, router_with_limits, router_with_operator, router_with_operator_options,
+};
 mod operator_http;
 
 pub use authority::*;

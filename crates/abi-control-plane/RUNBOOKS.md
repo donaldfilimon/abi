@@ -191,4 +191,6 @@ with no identifiers. A rising `auth_denied_total` means more `401` responses.
 `operator_metrics_is_absent_when_unconfigured`,
 `operator_metrics_refuses_missing_and_wrong_token` and
 `operator_metrics_counts_denied_requests` in `src/service/tests/operator.rs`.
-Alerting, export and audit retention remain operator work.
+Local content-free alert evaluation and metrics export live in `src/alerts.rs`
+and `src/metrics.rs`; optional `"audit_window_secs"` / CLI `WINDOW_SECS` bound
+the audit counts. Staging runbook execution stays External.

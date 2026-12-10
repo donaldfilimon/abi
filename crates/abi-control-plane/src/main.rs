@@ -1,5 +1,7 @@
 //! Explicit initialization and loopback service entry point.
-use abi_control_plane::{Authority, OidcConfig};
+use abi_control_plane::{
+    Authority, DEFAULT_AUDIT_WINDOW_SECS, OidcConfig, OperatorOptions, parse_audit_window_secs,
+};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf};
 #[derive(Deserialize)]
@@ -13,9 +15,13 @@ struct Config {
     /// Hex SHA-256 of the operator bearer token; absent disables `/v1/operator/metrics`.
     #[serde(default)]
     operator_token_sha256: Option<String>,
+    /// Audit retention window in seconds for `/v1/operator/metrics` (default one day).
+    #[serde(default = "default_audit_window_secs")]
+    audit_window_secs: i64,
 }
-/// Metrics window for the offline `metrics` command: one day of audit events.
-const METRICS_WINDOW_SECS: i64 = 86_400;
+fn default_audit_window_secs() -> i64 {
+    DEFAULT_AUDIT_WINDOW_SECS
+}
 #[tokio::main]
 async fn main() {
     if run().await.is_err() {
@@ -42,11 +48,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .as_deref()
                 .map(parse_digest)
                 .transpose()?;
-            let app = abi_control_plane::router_with_operator(
+            let audit_window_secs = parse_audit_window_secs(config.audit_window_secs)
+                .ok_or("audit_window_secs must be a positive number of seconds")?;
+            let app = abi_control_plane::router_with_operator_options(
                 &config.database,
                 config.oidc,
                 config.relay_limits,
-                operator,
+                OperatorOptions {
+                    token_sha256: operator,
+                    audit_window_secs,
+                },
             )
             .await?;
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
@@ -58,22 +69,38 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
         }
         [command, path, audience] if command == "metrics" => {
-            let authority = Authority::open(std::path::Path::new(path), false, audience)?;
-            let now = i64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_secs(),
-            )?;
-            let metrics = authority.operator_metrics(now, METRICS_WINDOW_SECS)?;
-            println!("{}", serde_json::to_string_pretty(&metrics)?);
+            print_metrics(path, audience, DEFAULT_AUDIT_WINDOW_SECS)?;
+        }
+        [command, path, audience, window] if command == "metrics" => {
+            let raw: i64 = window
+                .parse()
+                .map_err(|_| "WINDOW_SECS must be a positive integer number of seconds")?;
+            let window =
+                parse_audit_window_secs(raw).ok_or("WINDOW_SECS must be a positive integer")?;
+            print_metrics(path, audience, window)?;
         }
         _ => {
             return Err(
-                "usage: abi-control-plane init DATABASE ORIGIN | serve CONFIG.json | metrics DATABASE ORIGIN"
+                "usage: abi-control-plane init DATABASE ORIGIN | serve CONFIG.json | metrics DATABASE ORIGIN [WINDOW_SECS]"
                     .into(),
             );
         }
     }
+    Ok(())
+}
+fn print_metrics(
+    path: &str,
+    audience: &str,
+    window_secs: i64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let authority = Authority::open(std::path::Path::new(path), false, audience)?;
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    )?;
+    let metrics = authority.operator_metrics(now, window_secs)?;
+    println!("{}", metrics.export_json()?);
     Ok(())
 }
 fn parse_digest(hex: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
