@@ -179,6 +179,7 @@ fn recall_eligible(
     limit: usize,
     candidate_limit: usize,
     search_ceiling: usize,
+    mut eligible: impl FnMut(RecordId) -> bool,
 ) -> (Vec<RecalledCandidate>, Option<i64>) {
     let snapshot = store.snapshot();
     let mut block_timestamp_by_query = std::collections::BTreeMap::new();
@@ -199,6 +200,11 @@ fn recall_eligible(
         };
         for hit in hits {
             if !seen_ids.insert(hit.id) {
+                continue;
+            }
+            // Scope/revocation gates run before metadata scoring so foreign or
+            // revoked members cannot fill the candidate pool or skew recency.
+            if !eligible(hit.id) {
                 continue;
             }
             let key = format!("completion:{}", hit.id);
@@ -245,6 +251,21 @@ pub fn gather_evidence_with_plan(
     limit: usize,
     plan: &QueryPlan,
 ) -> EvidenceContext {
+    gather_evidence_with_plan_and_eligibility(store, input, limit, plan, |_| true)
+}
+
+/// Gather evidence under an explicit plan, dropping ineligible ids before ranking.
+///
+/// The eligibility predicate is evaluated on search hits before metadata parse,
+/// scoring, candidate selection, or prompt packing. Used by governed scoped recall.
+#[must_use]
+pub(crate) fn gather_evidence_with_plan_and_eligibility(
+    store: &VersionedStore,
+    input: &str,
+    limit: usize,
+    plan: &QueryPlan,
+    eligible: impl FnMut(RecordId) -> bool,
+) -> EvidenceContext {
     if input.is_empty() {
         return EvidenceContext::default();
     }
@@ -256,12 +277,18 @@ pub fn gather_evidence_with_plan(
     }
 
     let embedding = text_embedding(input);
-    // Start with a bounded over-fetch. If missing or audit-rejected metadata
-    // exhausts it, retry once at the same hard search ceiling rather than
-    // letting those records hide eligible evidence inside the capped pool.
+    // Start with a bounded over-fetch. If missing, out-of-scope, revoked, or
+    // audit-rejected hits exhaust it, retry once at the same hard search ceiling
+    // rather than letting those records hide eligible evidence inside the pool.
     let search_ceiling = store_vectors.min(MAX_EVIDENCE_LIMIT);
-    let (recalled, latest_timestamp_ms) =
-        recall_eligible(store, &embedding, limit, candidate_limit, search_ceiling);
+    let (recalled, latest_timestamp_ms) = recall_eligible(
+        store,
+        &embedding,
+        limit,
+        candidate_limit,
+        search_ceiling,
+        eligible,
+    );
 
     let weights = adjust_weights_for_task(DEFAULT_SEA_WEIGHTS, plan.task);
     let mut candidates = Vec::new();
