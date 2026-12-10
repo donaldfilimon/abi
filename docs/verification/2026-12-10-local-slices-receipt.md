@@ -39,6 +39,12 @@ All of the above passed on this host. A full `./tools/check.sh` bound gate on
 clean shared clones was not completed as a separate frozen cohort receipt in this
 environment; treat this document as slice evidence, not a C01/C42 close.
 
+Disclosed host flake (not introduced by these slices): on this Linux cloud VM,
+`service::tests::reconnect_fairness::twenty_retained_manifests_do_not_starve_fresh_poll_and_epoch_reset_is_bounded`
+times out (`Elapsed`) on both `main` and this branch. Prior finish receipts already
+disclose load-sensitive reconnect suites; do not treat this host timeout as slice
+regressions.
+
 ## Explicitly still open (named stops)
 
 - C07 Abbey `RuntimeStore` join; C11/C12 live accounts + transmission consent
