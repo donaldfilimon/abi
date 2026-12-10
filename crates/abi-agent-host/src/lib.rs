@@ -27,6 +27,7 @@ mod governed;
 mod governed_authorization;
 pub mod governed_desktop;
 mod governed_failure;
+pub mod governed_files;
 pub mod governed_message;
 mod governed_postconditions;
 mod host;

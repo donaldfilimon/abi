@@ -1,5 +1,12 @@
-use abi_capability::{Digest, source::PackageSource};
+use abi_capability::{
+    ApprovalLevel, Digest, Grant, Principal, PrincipalKind, Request, source::PackageSource,
+};
+use abi_sea::scoped::RecordMembership;
+use abi_wdbx::{RecordId, VersionedStore};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
+use std::collections::BTreeMap;
+
 pub fn source() -> PackageSource {
     serde_json::from_value(json!({
         "id":"memory.read", "version":"1.0.0",
@@ -19,4 +26,81 @@ pub fn source() -> PackageSource {
         "promotion_thresholds":{"minimum_passed":1,"maximum_failed":0},
         "expiration_criteria":{"expires_at_ms":10000,"disable_on_schema_drift":true,"disable_on_missing_evidence":true}
     })).unwrap()
+}
+
+pub fn put_completion(
+    store: &mut VersionedStore,
+    query: &str,
+    text: &str,
+    updated_ms: i64,
+) -> RecordId {
+    let id = store.put_vector(&abi_ai::text_embedding(query)).unwrap();
+    let metadata = format!(r#"{{"text":"{text}","updated_ms":{updated_ms}}}"#);
+    store.put(&format!("completion:{id}"), &metadata).unwrap();
+    id
+}
+
+pub fn membership(tenant: &str, member: &str, revoked: bool) -> RecordMembership {
+    RecordMembership {
+        tenant_id: tenant.into(),
+        member_id: member.into(),
+        guild_ref: None,
+        revoked,
+    }
+}
+
+pub fn request_for_query(
+    principal: &Principal,
+    source: &abi_capability::source::CompiledSource,
+    query: &str,
+) -> (Request, Grant, serde_json::Value) {
+    let input = json!({"query": query});
+    let parameter = Digest::from_bytes(Sha256::digest(serde_json::to_vec(&input).unwrap()).into());
+    let request = Request::new(
+        "read",
+        "read",
+        principal.clone(),
+        source.source().resource_scope.clone(),
+        "memory.read",
+        "1.0.0",
+        source.package().digest,
+        parameter,
+        "p",
+        "g",
+        "s",
+        0,
+    )
+    .unwrap();
+    let grant = Grant::active(
+        "read",
+        Principal::new("owner", PrincipalKind::OrganizationOwner).unwrap(),
+        principal.clone(),
+        request.scope.clone(),
+        source.package(),
+        0,
+        2000,
+        ApprovalLevel::A0None,
+        0,
+        "p",
+        "g",
+        "s",
+    )
+    .unwrap();
+    (request, grant, input)
+}
+
+pub type MembershipMap = BTreeMap<RecordId, RecordMembership>;
+
+pub fn seed_mixed_corpus(store: &mut VersionedStore, query: &str) -> [RecordId; 4] {
+    [
+        put_completion(store, query, "allowed tenant member hello", 100),
+        put_completion(
+            store,
+            query,
+            "FOREIGN_TENANT_SECRET leak into prompt",
+            999_999,
+        ),
+        put_completion(store, query, "REVOKED_MEMBER_SECRET must stay out", 999_999),
+        put_completion(store, query, "UNLISTED_MEMBER_SECRET fail closed", 999_999),
+    ]
 }

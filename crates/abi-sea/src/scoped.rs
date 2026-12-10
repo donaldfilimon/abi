@@ -7,8 +7,14 @@
 //! Each read independently evaluates the canonical memory.read package and fresh
 //! host-supplied authority facts, then commits required redacted audit before any
 //! store access. No authorization cache is retained.
+//!
+//! When the owner attaches [`RecordMembership`] facts, tenant/member scope and
+//! current revocation are enforced again on each search hit before ranking or
+//! prompt packing. That is defense in depth for mixed scratch corpora and
+//! retained revoked history; it is not a WDBX erasure API.
 
-use crate::evidence::{EvidenceContext, gather_evidence};
+use crate::evidence::{EvidenceContext, gather_evidence_with_plan_and_eligibility};
+use crate::query_plan::infer;
 use abi_capability::{
     AuditRecord, AuditSink, AuthorizationContext, Decision, Digest, Kernel, Principal, Request,
     Scope,
@@ -38,12 +44,29 @@ pub struct ReadBinding {
     pub package_digest: Digest,
 }
 
+/// Owner-attested membership for one durable record identity.
+///
+/// Facts come from the trusted host, never from self-asserted completion JSON.
+/// Revoked rows may remain durable; they must not enter ranking or prompts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordMembership {
+    /// Tenant boundary that must equal the authorized request scope.
+    pub tenant_id: String,
+    /// Member principal id within that tenant (host opaque).
+    pub member_id: String,
+    /// Optional guild boundary; required when the request scope is guild-bound.
+    pub guild_ref: Option<String>,
+    /// Current revocation: true excludes the record before scoring.
+    pub revoked: bool,
+}
+
 /// An owned store whose complete contents the owner has already scope-isolated.
 pub struct TrustedScopeStore {
     store: VersionedStore,
     binding: ReadBinding,
     provenance:
         std::collections::BTreeMap<abi_wdbx::RecordId, crate::composition::EvidenceProvenance>,
+    membership: std::collections::BTreeMap<abi_wdbx::RecordId, RecordMembership>,
 }
 impl TrustedScopeStore {
     /// Trusted startup assertion, NOT ownership verification. See module contract.
@@ -53,6 +76,7 @@ impl TrustedScopeStore {
             store,
             binding,
             provenance: std::collections::BTreeMap::new(),
+            membership: std::collections::BTreeMap::new(),
         }
     }
 
@@ -68,6 +92,19 @@ impl TrustedScopeStore {
         >,
     ) -> Self {
         self.provenance = provenance;
+        self
+    }
+
+    /// Attach owner-attested tenant/member membership and revocation facts.
+    ///
+    /// An empty map preserves the dedicated-store premise. A non-empty map is
+    /// fail-closed: only listed, in-scope, non-revoked records may rank.
+    #[must_use]
+    pub fn with_owner_membership(
+        mut self,
+        membership: std::collections::BTreeMap<abi_wdbx::RecordId, RecordMembership>,
+    ) -> Self {
+        self.membership = membership;
         self
     }
 
@@ -140,13 +177,41 @@ impl TrustedScopeStore {
         {
             return Err(RecallDenied::Authorization);
         }
-        let mut evidence = gather_evidence(&self.store, input, limit);
+        let plan = infer(input);
+        let scope = &request.scope;
+        let membership = &self.membership;
+        let mut evidence =
+            gather_evidence_with_plan_and_eligibility(&self.store, input, limit, &plan, |id| {
+                record_admitted(membership, id, scope)
+            });
         for item in &mut evidence.items {
             if let Some(provenance) = self.provenance.get(&item.vector_id) {
                 item.provenance = provenance.clone();
             }
         }
         Ok(evidence)
+    }
+}
+
+/// Empty membership keeps the dedicated-store contract; otherwise fail closed.
+fn record_admitted(
+    membership: &std::collections::BTreeMap<abi_wdbx::RecordId, RecordMembership>,
+    id: abi_wdbx::RecordId,
+    scope: &Scope,
+) -> bool {
+    if membership.is_empty() {
+        return true;
+    }
+    let Some(member) = membership.get(&id) else {
+        return false;
+    };
+    if member.revoked || member.tenant_id != scope.tenant_id {
+        return false;
+    }
+    match (scope.guild_ref.as_deref(), member.guild_ref.as_deref()) {
+        (None, _) => true,
+        (Some(required), Some(actual)) => required == actual,
+        (Some(_), None) => false,
     }
 }
 

@@ -10,6 +10,13 @@ Older "done" entries below qualify their historical source slices only; they
 do not close the original-model, platform, privacy, public-service or independent
 assessment requirements. Preserve current owner changes and authorization limits.
 
+- **2026-12-10 EDT, `cursor/complete-abi-local-fcd4`:** Local completable slices
+  landed (C09 files, C10 catalog, C22 M→U, C19–C21 deepen, C14 scope filter,
+  unsigned Linux/Windows packages, C38 alerts/export). Receipt
+  `docs/verification/2026-12-10-local-slices-receipt.md`. Focused host suites
+  green; not a frozen C01/C42 cohort close. Next: named external stops (Abbey
+  join, WDBX privacy, live accounts/OIDC, signing, CI resume, LYLX training).
+
 Planning supplement (2026-10-25):
 [complete ABI, then qualify its LYLX migration](../docs/plans/2026-10-25-complete-abi-and-lylx-handoff.md).
 Donald selected both stages and full-product scope. C01–C44 retain their existing

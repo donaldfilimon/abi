@@ -1,5 +1,5 @@
 use super::*;
-use crate::{DeliveryPolicy, DurableSubmission};
+use crate::{DeliveryPolicy, DurableSubmission, EnrollmentKind};
 
 fn tool_node(f: &mut Fixture, alice: bool) -> NodeCertificate {
     let (account, key, enc) = if alice {
@@ -13,6 +13,7 @@ fn tool_node(f: &mut Fixture, alice: bool) -> NodeCertificate {
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: Some(enc.public_key()),
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["tool.execute".into()],
             },
             100,

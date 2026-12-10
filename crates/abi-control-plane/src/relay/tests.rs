@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    JobBinding, NodeAction, NodeCertificate, PairRequest, RelayKey, seal, types::VerifiedIdentity,
+    EnrollmentKind, JobBinding, NodeAction, NodeCertificate, PairRequest, RelayKey, seal,
+    types::VerifiedIdentity,
 };
 use ed25519_dalek::SigningKey;
 struct Fixture {
@@ -29,6 +30,7 @@ fn enroll(
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: Some(enc.public_key()),
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["model.infer".into()],
             },
             100,
@@ -539,6 +541,8 @@ fn completed_ciphertext_retry_does_not_charge_the_memory_quota_twice() {
 
 mod streaming;
 
+mod a6_journeys;
 mod dispatch_recheck;
+mod operator_namespace;
 mod recovery;
 mod tools;

@@ -4,6 +4,7 @@ use crate::{
     NodeCertificate, NodeMessage, NodeReply, RelayLimits, Result, SealedPayload, Submission,
     authority::{audit, hash},
     enrollment::{decode, json},
+    is_relay_capability,
 };
 use ed25519_dalek::Signer as _;
 use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
@@ -498,7 +499,7 @@ fn validate(s: &Submission, a: &Account, audience: &str, now: i64) -> Result<()>
         || b.audience != audience
         || b.account_id != a.account_id
         || b.tenant_id != a.tenant_id
-        || !matches!(b.capability.as_str(), "model.infer" | "tool.execute")
+        || !is_relay_capability(&b.capability)
         || b.node_id.len() > 64
         || uuid::Uuid::parse_str(&b.job_id).map_or(true, |id| id.to_string() != b.job_id)
         || b.submitted_at > now
@@ -523,11 +524,12 @@ pub(crate) fn owned_node(
     let encoded:String=tx.query_row("SELECT n.certificate FROM nodes n JOIN accounts a ON n.account=a.id WHERE n.id=?1 AND n.revoked=0",[node],|r|r.get(0)).optional()?.ok_or(Error::Denied)?;
     let cert: NodeCertificate = decode(&encoded)?;
     cert.verify(key, audience, now)?;
-    if !cert
+    let has_relay_cap = cert
         .claim
         .capabilities
         .iter()
-        .any(|s| matches!(s.as_str(), "model.infer" | "tool.execute"))
+        .any(|s| cert.claim.kind.admits_relay_job(s.as_str()));
+    if !has_relay_cap
         || cert.claim.encryption_public_key.is_none()
         || account.is_some_and(|a| {
             a.account_id != cert.claim.account_id || a.tenant_id != cert.claim.tenant_id
@@ -575,6 +577,7 @@ pub(crate) fn authorize_binding(cert: &NodeCertificate, binding: &crate::JobBind
         || binding.account_id != cert.claim.account_id
         || binding.tenant_id != cert.claim.tenant_id
         || !cert.claim.capabilities.contains(&binding.capability)
+        || !cert.claim.kind.admits_relay_job(&binding.capability)
     {
         return Err(Error::Denied);
     }

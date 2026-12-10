@@ -1,16 +1,18 @@
-"""Policy tests for the unsigned macOS package installer (C32).
+"""Policy tests for the unsigned ABI package installer (C32).
 
 The archives here are synthetic: a fake `bin/abi` shell script plus a matching
 `MANIFEST.json`, built in a temporary directory. No cargo build runs. The
-manifest uses the same one-entry-per-line layout `tools/package/build_macos.sh`
+manifest uses the same one-entry-per-line layout `tools/package/build_*.sh`
 writes, because `tools/package/install.sh` parses it without a JSON library.
+
+`install.sh` is platform-agnostic shell: synthetic macOS, Linux and Windows
+archive names all exercise the same install/upgrade/rollback/remove path.
 """
 
 import hashlib
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tarfile
 import tempfile
 import unittest
@@ -18,21 +20,37 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL_SH = ROOT / "tools/package/install.sh"
-BUILD_SH = ROOT / "tools/package/build_macos.sh"
-TARGET = "aarch64-apple-darwin"
+BUILD_MACOS_SH = ROOT / "tools/package/build_macos.sh"
+BUILD_LINUX_SH = ROOT / "tools/package/build_linux.sh"
+BUILD_WINDOWS_SH = ROOT / "tools/package/build_windows.sh"
+
+MAC_TARGET = "aarch64-apple-darwin"
+LINUX_TARGET = "x86_64-unknown-linux-gnu"
+WINDOWS_TARGET = "x86_64-pc-windows-gnu"
+
+# Default target for the full install/upgrade/rollback suite (historical mac id).
+TARGET = MAC_TARGET
 
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def manifest_text(version: str, revision: str, files: dict[str, str]) -> str:
+def shared_lib_name(target: str) -> str:
+    if "windows" in target:
+        return "libabi_fake.dll"
+    if "apple" in target or "darwin" in target:
+        return "libabi_fake.dylib"
+    return "libabi_fake.so"
+
+
+def manifest_text(version: str, revision: str, files: dict[str, str], *, target: str = TARGET) -> str:
     lines = [
         "{",
         '  "name": "abi",',
         f'  "version": "{version}",',
         f'  "revision": "{revision}",',
-        f'  "target": "{TARGET}",',
+        f'  "target": "{target}",',
         '  "rustc": "rustc 1.99.1 (synthetic)",',
         '  "files": {',
     ]
@@ -45,19 +63,25 @@ def manifest_text(version: str, revision: str, files: dict[str, str]) -> str:
 
 
 def make_archive(
-    out: Path, version: str, revision: str, *, tamper: bool = False, echo: str | None = None
+    out: Path,
+    version: str,
+    revision: str,
+    *,
+    target: str = TARGET,
+    tamper: bool = False,
+    echo: str | None = None,
 ) -> Path:
     """Write `abi-<version>-<revision>-<target>.tar.gz` and its `.sha256` into `out`."""
-    package_id = f"abi-{version}-{revision}-{TARGET}"
+    package_id = f"abi-{version}-{revision}-{target}"
     stage = out / "stage" / package_id
     (stage / "bin").mkdir(parents=True)
     abi = stage / "bin/abi"
     abi.write_text(f"#!/bin/sh\necho {echo or f'fake-abi-{version}'}\n")
     abi.chmod(0o755)
-    dylib = stage / "bin/libabi_fake.dylib"
-    dylib.write_bytes(b"not a real dylib " + version.encode())
-    files = {rel: sha256(stage / rel) for rel in ("bin/abi", "bin/libabi_fake.dylib")}
-    (stage / "MANIFEST.json").write_text(manifest_text(version, revision, files))
+    shared = stage / "bin" / shared_lib_name(target)
+    shared.write_bytes(b"not a real shared lib " + version.encode())
+    files = {rel: sha256(stage / rel) for rel in ("bin/abi", f"bin/{shared.name}")}
+    (stage / "MANIFEST.json").write_text(manifest_text(version, revision, files, target=target))
     if tamper:
         # Payload changes after the manifest was written: the archive digest is
         # still correct, but a manifest hash no longer matches.
@@ -80,15 +104,16 @@ def run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedPr
     )
 
 
-# A PATH shim for `mv`: it forwards to /bin/mv, and on its Nth call SIGKILLs
-# the installer right after the rename took effect. SIGKILL bypasses the
-# installer's EXIT trap, as a power loss or `kill -9` would.
+# A PATH shim for `mv`: it forwards to a real absolute mv (never PATH, or the
+# shim recurses), and on its Nth call SIGKILLs the installer right after the
+# rename took effect. SIGKILL bypasses the installer's EXIT trap, as a power
+# loss or `kill -9` would.
 MV_SHIM = """#!/bin/sh
 count_file="$MV_SHIM_DIR/count"
 count=$(cat "$count_file" 2>/dev/null || echo 0)
 count=$((count + 1))
 echo "$count" >"$count_file"
-/bin/mv "$@"
+"$MV_SHIM_REAL_MV" "$@"
 status=$?
 if [ "$count" -eq "$MV_SHIM_KILL_AT" ]; then
   kill -KILL "$PPID"
@@ -97,8 +122,9 @@ exit "$status"
 """
 
 
-@unittest.skipUnless(sys.platform == "darwin", "the package and its installer are macOS-only")
 class PackageInstallTests(unittest.TestCase):
+    """Install/upgrade/rollback/remove against synthetic macOS-named archives."""
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -200,10 +226,12 @@ class PackageInstallTests(unittest.TestCase):
         shim = shim_dir / "mv"
         shim.write_text(MV_SHIM)
         shim.chmod(0o755)
+        real_mv = next(p for p in ("/bin/mv", "/usr/bin/mv") if os.path.isfile(p))
         env = dict(os.environ)
         env["PATH"] = f"{shim_dir}:{env.get('PATH', '/usr/bin:/bin')}"
         env["MV_SHIM_DIR"] = str(shim_dir)
         env["MV_SHIM_KILL_AT"] = str(kill_at)
+        env["MV_SHIM_REAL_MV"] = real_mv
         return env
 
     def test_upgrade_killed_at_each_rename_converges_on_rerun(self) -> None:
@@ -219,7 +247,8 @@ class PackageInstallTests(unittest.TestCase):
                     self.assertEqual(run("remove", str(self.prefix), "--yes").returncode, 0)
                 self.install(old)
                 killed = run("install", str(self.prefix), str(new), env=self.interrupted_env(kill_at))
-                self.assertEqual(killed.returncode, -9, killed.stderr)
+                # Python reports SIGKILL as -9; some shells surface 128+9=137.
+                self.assertIn(killed.returncode, (-9, 137), killed.stderr)
                 # Whatever was interrupted, `current` is a complete version.
                 self.assertIn(self.current_id(), (v1, v2))
                 self.assertIn(self.run_current_abi(), ("fake-abi-0.1.0", "fake-abi-0.2.0"))
@@ -315,21 +344,137 @@ class PackageInstallTests(unittest.TestCase):
         self.assertEqual(sibling.read_text(), "user data\n")
 
 
+class PackageLinuxWindowsArchiveTests(unittest.TestCase):
+    """Synthetic Linux/Windows archive names install through the same shell installer."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.prefix = self.tmp / "prefix"
+        self.archives = self.tmp / "archives"
+        self.archives.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def install_target(self, target: str, version: str = "0.1.0", revision: str = "aaaaaaa") -> Path:
+        out = self.archives / f"{target}-{version}-{revision}"
+        out.mkdir()
+        archive = make_archive(out, version, revision, target=target)
+        result = run("install", str(self.prefix), str(archive))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return archive
+
+    def test_linux_archive_installs_and_reports_status(self) -> None:
+        self.install_target(LINUX_TARGET)
+        current = os.readlink(self.prefix / "current")
+        self.assertEqual(current, f"versions/abi-0.1.0-aaaaaaa-{LINUX_TARGET}")
+        self.assertTrue((self.prefix / current / "bin" / "libabi_fake.so").is_file())
+        status = run("status", str(self.prefix))
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn(f"current: abi-0.1.0-aaaaaaa-{LINUX_TARGET} (version 0.1.0)", status.stdout)
+
+    def test_windows_archive_installs_and_upgrades(self) -> None:
+        self.install_target(WINDOWS_TARGET, "0.1.0", "aaaaaaa")
+        out = self.archives / "win-upgrade"
+        out.mkdir()
+        newer = make_archive(out, "0.2.0", "bbbbbbb", target=WINDOWS_TARGET)
+        result = run("install", str(self.prefix), str(newer))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            os.readlink(self.prefix / "current"),
+            f"versions/abi-0.2.0-bbbbbbb-{WINDOWS_TARGET}",
+        )
+        self.assertEqual(
+            os.readlink(self.prefix / "previous"),
+            f"versions/abi-0.1.0-aaaaaaa-{WINDOWS_TARGET}",
+        )
+        self.assertTrue(
+            (self.prefix / f"versions/abi-0.2.0-bbbbbbb-{WINDOWS_TARGET}/bin/libabi_fake.dll").is_file()
+        )
+        rollback = run("rollback", str(self.prefix))
+        self.assertEqual(rollback.returncode, 0, rollback.stderr)
+        self.assertEqual(
+            os.readlink(self.prefix / "current"),
+            f"versions/abi-0.1.0-aaaaaaa-{WINDOWS_TARGET}",
+        )
+
+    def test_four_part_target_id_is_accepted(self) -> None:
+        # x86_64-unknown-linux-gnu has four hyphen components after revision.
+        out = self.archives / "id-shape"
+        out.mkdir()
+        archive = make_archive(out, "0.1.0", "deadbee", target=LINUX_TARGET)
+        self.assertTrue(archive.name.endswith(f"-{LINUX_TARGET}.tar.gz"))
+        result = run("install", str(self.prefix), str(archive))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class PackageBuildScriptTests(unittest.TestCase):
-    def test_build_script_refuses_without_out_dir(self) -> None:
+    def test_macos_build_script_refuses_without_out_dir(self) -> None:
         result = subprocess.run(
-            ["sh", str(BUILD_SH)], capture_output=True, text=True, stdin=subprocess.DEVNULL
+            ["sh", str(BUILD_MACOS_SH)], capture_output=True, text=True, stdin=subprocess.DEVNULL
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("usage:", result.stderr)
 
-    def test_build_script_checks_tracked_changes_and_uses_locked_wrapper(self) -> None:
-        text = BUILD_SH.read_text()
-        self.assertIn("git status --porcelain --untracked-files=no", text)
-        self.assertIn(
-            "./tools/cargo.sh build --locked --release -p abi-cli -p abi-mcp -p abi-control-plane",
-            text,
+    def test_linux_build_script_refuses_without_out_dir(self) -> None:
+        result = subprocess.run(
+            ["sh", str(BUILD_LINUX_SH)], capture_output=True, text=True, stdin=subprocess.DEVNULL
         )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("usage:", result.stderr)
+
+    def test_windows_build_script_refuses_without_out_dir(self) -> None:
+        result = subprocess.run(
+            ["sh", str(BUILD_WINDOWS_SH)], capture_output=True, text=True, stdin=subprocess.DEVNULL
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("usage:", result.stderr)
+
+    def test_build_scripts_check_tracked_changes_and_use_locked_wrapper(self) -> None:
+        locked = (
+            "./tools/cargo.sh build --locked --release -p abi-cli -p abi-mcp -p abi-control-plane"
+        )
+        for path in (BUILD_MACOS_SH, BUILD_LINUX_SH):
+            text = path.read_text()
+            self.assertIn("git status --porcelain --untracked-files=no", text)
+            self.assertIn(locked, text)
+        windows = BUILD_WINDOWS_SH.read_text()
+        self.assertIn("git status --porcelain --untracked-files=no", windows)
+        self.assertIn(
+            "./tools/cargo.sh build --locked --release --target",
+            windows,
+        )
+        self.assertIn("x86_64-pc-windows-gnu", windows)
+        self.assertIn("x86_64-pc-windows-msvc", windows)
+        self.assertIn("refusing", windows.lower())
+
+    def test_windows_build_script_refuses_when_target_missing(self) -> None:
+        # Honest refuse path: missing target must exit non-zero with a clear message.
+        # Prefer a target that is almost never installed; if it somehow is, skip.
+        probe = subprocess.run(
+            ["rustup", "target", "list", "--installed"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+        missing = "aarch64-pc-windows-msvc"
+        if probe.returncode == 0 and missing in probe.stdout.splitlines():
+            self.skipTest(f"{missing} is installed; cannot probe refuse path")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["ABI_WINDOWS_TARGET"] = missing
+            result = subprocess.run(
+                ["sh", str(BUILD_WINDOWS_SH), tmp],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                env=env,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(missing, result.stderr)
+        self.assertRegex(result.stderr, r"not installed|refusing", result.stderr)
 
 
 if __name__ == "__main__":

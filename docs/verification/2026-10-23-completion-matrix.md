@@ -37,7 +37,7 @@ Public operation and original-model resource authorization remain separate.
 | C19 | Tenant pairing/enrollment/revocation | ABI control-plane/enrollment | U | Single-use exact confirmation, fresh revocation and tenant-bound identity |
 | C20 | Browser signup/status/delete/recovery | ABI control-plane/web | U | Browser journeys with two tenants, interruption and cancellation |
 | C21 | Quotas and bounded private routing | ABI control-plane | U | 2 active / 10 queued defaults, queue-full refusal and metadata-only persistence |
-| C22 | Operator public train/eval namespace | ABI worker/control-plane | M | Operator resources cannot receive tenant private inference/memory jobs |
+| C22 | Operator public train/eval namespace | ABI worker/control-plane | U | Local EnrollmentKind Tenant/Operator admission isolation with relay cross-route refusal; public operator resources and live qualification remain open |
 | C23 | Rust causal decoder training | ABI abi-nn | M | Attention/masking/gradient/optimizer reference cases; actual parameter updates |
 | C24 | Versioned tokenizer/checkpoint/optimizer | ABI nn/models/runtime | M | Round-trip integrity, tokenizer parity and invalid artifact refusal |
 | C25 | Deterministic resumable training | ABI nn/SEA | M | Restored optimizer/order/random state reproduces uninterrupted updates |
@@ -142,6 +142,11 @@ Public operation and original-model resource authorization remain separate.
   [`2026-10-27-finish-gate-receipt.md`](2026-10-27-finish-gate-receipt.md). Gate
   exit 0: 1,281 Rust tests (1 ignored by design), 200 Python. Live accounts,
   signing, Linux/Windows, staging and separate hosts remain external.
+
+- Local completable slices (2026-12-10, branch `cursor/complete-abi-local-fcd4`,
+  WDBX CI pin `2969d71`): C22 moves `M` → `U`. C09/C10/C14/C19–C21/C32/C38 gain
+  dated local evidence without closing External/LYLX rows. Receipt:
+  [`2026-12-10-local-slices-receipt.md`](2026-12-10-local-slices-receipt.md).
 
 ## Current implementation and review
 

@@ -3,8 +3,8 @@ use crate::{
     Authority,
     authority::{audit, hash, id, secret},
     types::{
-        Account, Error, Node, NodeCertificate, NodeChallenge, PairClaim, PairRequest, PairTicket,
-        Result,
+        Account, EnrollmentKind, Error, Node, NodeCertificate, NodeChallenge, PairClaim,
+        PairRequest, PairTicket, Result,
     },
 };
 use ed25519_dalek::{Signature, Signer as _, VerifyingKey};
@@ -70,6 +70,7 @@ impl Authority {
             tenant_id: account.tenant_id.clone(),
             public_key: request.public_key,
             encryption_public_key: request.encryption_public_key,
+            kind: request.kind,
             capabilities: request.capabilities,
             expires_at: expires,
         };
@@ -297,15 +298,17 @@ impl Authority {
 }
 fn validate_request(request: &PairRequest) -> Result<()> {
     VerifyingKey::from_bytes(&request.public_key).map_err(|_| Error::Invalid)?;
+    let max = match request.kind {
+        EnrollmentKind::Tenant => 4,
+        EnrollmentKind::Operator => 2,
+    };
     if request.capabilities.is_empty()
-        || request.capabilities.len() > 4
+        || request.capabilities.len() > max
         || request.capabilities.windows(2).any(|p| p[0] >= p[1])
-        || request.capabilities.iter().any(|c| {
-            !matches!(
-                c.as_str(),
-                "model.infer" | "memory.retrieve" | "tool.script" | "tool.execute"
-            )
-        })
+        || request
+            .capabilities
+            .iter()
+            .any(|c| !request.kind.admits(c.as_str()))
     {
         return Err(Error::Invalid);
     }

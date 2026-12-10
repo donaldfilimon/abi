@@ -1,5 +1,5 @@
 use super::*;
-use crate::{NodeCertificate, PairClaim, PairRequest, PairTicket};
+use crate::{EnrollmentKind, NodeCertificate, PairClaim, PairRequest, PairTicket};
 fn identity(subject: &str) -> VerifiedIdentity {
     VerifiedIdentity {
         issuer: "https://issuer.example".into(),
@@ -66,6 +66,7 @@ fn pair(
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: None,
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["model.infer".into()],
             },
             now,
@@ -94,6 +95,7 @@ fn pairing_needs_both_browser_ownership_and_exact_local_key_confirmation() {
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: None,
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["model.infer".into()],
             },
             101,
@@ -269,6 +271,7 @@ fn expiry_and_capability_escalation_are_refused() {
                     &PairRequest {
                         public_key: key.verifying_key().to_bytes(),
                         encryption_public_key: None,
+                        kind: EnrollmentKind::Tenant,
                         capabilities
                     },
                     101
@@ -281,6 +284,7 @@ fn expiry_and_capability_escalation_are_refused() {
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: None,
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["model.infer".into()],
             },
             101,
@@ -324,6 +328,7 @@ fn simultaneous_browser_claims_have_exactly_one_winner() {
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: None,
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["model.infer".into()],
             },
             101,
@@ -378,6 +383,7 @@ fn anonymous_pairing_does_not_spend_the_administrative_audit_budget() {
             &PairRequest {
                 public_key: key.verifying_key().to_bytes(),
                 encryption_public_key: None,
+                kind: EnrollmentKind::Tenant,
                 capabilities: vec!["model.infer".into()],
             },
             101,
