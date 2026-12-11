@@ -541,6 +541,7 @@ fn completed_ciphertext_retry_does_not_charge_the_memory_quota_twice() {
 
 mod streaming;
 
+mod a6_journeys;
 mod dispatch_recheck;
 mod operator_namespace;
 mod recovery;

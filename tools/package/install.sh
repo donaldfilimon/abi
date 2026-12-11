@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install, upgrade, roll back, remove and report an unsigned ABI macOS package.
+# Install, upgrade, roll back, remove and report an unsigned ABI package.
 #
 #   install.sh install  PREFIX ARCHIVE   verify ARCHIVE.sha256 and every MANIFEST.json
 #                                        hash, then make it PREFIX/current
@@ -13,8 +13,8 @@
 # A version is extracted into PREFIX/versions/.staging-<id>, verified there,
 # and renamed into place. `previous` is then pointed at the old current
 # version, and only after that is `current` pointed at the new one. Each link
-# is replaced atomically (a new symlink renamed over the old one with `mv -h`),
-# so an interruption at any point leaves `current` on a complete version.
+# is replaced atomically (a new symlink renamed over the old one), so an
+# interruption at any point leaves `current` on a complete version.
 # Rerunning the same install converges: when versions/<id> already exists and
 # is not current, the archive is verified again and must carry a byte-identical
 # MANIFEST.json, and the existing copy (itself re-verified) is made current.
@@ -23,13 +23,13 @@
 #
 # MANIFEST.json is parsed line by line, without a JSON library: each "files"
 # entry is exactly `    "relpath": "<64 hex sha256>"` on its own line, the
-# layout tools/package/build_macos.sh writes. Anything else is refused.
+# layout tools/package/build_*.sh writes. Anything else is refused.
 #
-# This installs an UNSIGNED, un-notarized local build. It is not a signed
+# Archive ids are abi-<version>-<revision>-<rustc-target> for any of the
+# unsigned builders (macOS / Linux / Windows). This installer is platform-
+# agnostic shell; it does not re-build or re-sign packages. It is not a signed
 # distribution, and nothing here touches ~/.abi or any user data.
 set -eu
-
-TARGET=aarch64-apple-darwin
 
 usage() {
   printf 'usage: install.sh install PREFIX ARCHIVE | rollback PREFIX | remove PREFIX --yes | status PREFIX\n' >&2
@@ -68,12 +68,21 @@ link_target() {
   fi
 }
 
+# Replace DEST with SRC without following a symlink DEST (BSD `mv -h`, GNU `-T`).
+mv_replace() {
+  if [ "$(uname -s)" = Darwin ]; then
+    mv -f -h "$1" "$2"
+  else
+    mv -f -T "$1" "$2"
+  fi
+}
+
 # Atomically point PREFIX/<name> at <target>.
 repoint() {
   link_tmp="$prefix/.$1.tmp.$$"
   rm -f "$link_tmp"
   ln -s "$2" "$link_tmp"
-  mv -f -h "$link_tmp" "$prefix/$1"
+  mv_replace "$link_tmp" "$prefix/$1"
   link_tmp=""
 }
 
@@ -81,8 +90,10 @@ manifest_field() {
   sed -n "s/^  \"$2\": \"\\([^\"]*\\)\",\$/\\1/p" "$1/MANIFEST.json" | head -n 1
 }
 
+# abi-<version>-<revision>-<triple> where the rustc triple has 3 or 4 hyphen parts
+# (aarch64-apple-darwin, x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu, …).
 valid_id() {
-  printf '%s\n' "$1" | grep -Eq '^abi-[A-Za-z0-9._+]+-[A-Za-z0-9]+-[A-Za-z0-9_]+-[A-Za-z0-9_]+-[A-Za-z0-9_]+$'
+  printf '%s\n' "$1" | grep -Eq '^abi-[A-Za-z0-9._+]+-[A-Za-z0-9]+-[A-Za-z0-9_]+-[A-Za-z0-9_]+-[A-Za-z0-9_]+(-[A-Za-z0-9_]+)?$'
 }
 
 # Verify that DIR holds exactly the files its MANIFEST.json lists, each with
@@ -95,7 +106,7 @@ verify_manifest() {
   version=$(manifest_field "$dir" version)
   revision=$(manifest_field "$dir" revision)
   target=$(manifest_field "$dir" target)
-  [ "$target" = "$TARGET" ] || die "package target '$target' is not $TARGET"
+  [ -n "$target" ] || die "MANIFEST.json missing target"
   [ "abi-$version-$revision-$target" = "$id" ] || die "MANIFEST.json describes abi-$version-$revision-$target, not $id"
 
   entries=$(sed -n 's/^    "\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\2 \1/p' "$dir/MANIFEST.json")
@@ -162,7 +173,7 @@ do_install() {
   [ "$actual" = "$expected" ] || die "checksum mismatch: $archive"
 
   id=$(basename "$archive" .tar.gz)
-  valid_id "$id" || die "archive name is not abi-<version>-<revision>-$TARGET.tar.gz: $archive"
+  valid_id "$id" || die "archive name is not abi-<version>-<revision>-<target>.tar.gz: $archive"
   tar -tzf "$archive" >/dev/null || die "unreadable archive: $archive"
   bad_entry=$(tar -tzf "$archive" | unsafe_entries "$id" | head -n 1)
   [ -z "$bad_entry" ] || die "archive entry outside $id/: $bad_entry"

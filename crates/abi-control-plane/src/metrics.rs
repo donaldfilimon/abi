@@ -4,6 +4,9 @@ use rusqlite::{OptionalExtension as _, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+/// Default audit retention window for operator metrics (one day), in seconds.
+pub const DEFAULT_AUDIT_WINDOW_SECS: i64 = 86_400;
+
 /// Relay job states an operator may see; any other stored value counts as `other`.
 const JOB_STATES: [&str; 8] = [
     "queued",
@@ -49,6 +52,23 @@ pub struct OperatorMetrics {
     pub audit_window_secs: i64,
     /// Audit events by kind within the window.
     pub audit_events: BTreeMap<&'static str, u64>,
+}
+
+impl OperatorMetrics {
+    /// Export as JSON. The payload contains only fixed keys and integers.
+    ///
+    /// # Errors
+    ///
+    /// Returns a serde error if serialization fails.
+    pub fn export_json(&self) -> std::result::Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+}
+
+/// Accept a positive audit retention window in seconds for config and CLI.
+#[must_use]
+pub fn parse_audit_window_secs(raw: i64) -> Option<i64> {
+    (raw > 0).then_some(raw)
 }
 
 impl Authority {

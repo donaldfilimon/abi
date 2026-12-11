@@ -216,3 +216,87 @@ fn canonical_read_gate_precedes_recall_and_fails_closed() {
     drop(owned);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn out_of_scope_and_revoked_members_never_enter_ranking_or_prompt() {
+    let path = std::env::temp_dir().join(format!("sea-scoped-c14-{}", std::process::id()));
+    let mut store = VersionedStore::open(StorePaths::new(&path)).unwrap();
+    let query = "hello scoped evidence";
+    // Same embeddings so foreign/revoked rows would otherwise dominate ranking.
+    let [allowed_id, foreign_id, revoked_id, unlisted_id] =
+        common::seed_mixed_corpus(&mut store, query);
+    let sources = SourceRegistry::compile([common::source()]).unwrap();
+    let source = sources.get("memory.read", "1.0.0").unwrap();
+    let principal = Principal::new("reader", PrincipalKind::Service).unwrap();
+    let (request, grant, input) = common::request_for_query(&principal, source, query);
+    let owned = TrustedScopeStore::from_owner_authorized_store(
+        store,
+        ReadBinding {
+            principal,
+            scope: request.scope.clone(),
+            version: "1.0.0".into(),
+            package_digest: source.package().digest,
+        },
+    )
+    .with_owner_membership(common::MembershipMap::from([
+        (allowed_id, common::membership("tenant", "member-a", false)),
+        (foreign_id, common::membership("other-tenant", "b", false)),
+        (revoked_id, common::membership("tenant", "revoked", true)),
+    ]));
+    let clock = FixedClock::new(100);
+    let cancel = CancellationToken::new();
+    let used = BTreeSet::new();
+    let platform = PlatformFacts::new(BTreeSet::new(), 0, "p", "g", "s");
+    let grants = [grant];
+    let context = AuthorizationContext {
+        now_ms: &clock,
+        cancellation: &cancel,
+        grants: &grants,
+        approval: None,
+        used_decision_ids: &used,
+        platform: &platform,
+    };
+    let facts = SourceFacts {
+        input: &input,
+        predicates: &BTreeSet::from(["fresh".into(), "scoped".into()]),
+        now_ms: 100,
+        requested_deadline_ms: 100,
+        requested_budgets: &source.source().budgets,
+        adapter: &AdapterBinding {
+            adapter_id: "recording".into(),
+            api_version: "1".into(),
+        },
+        idempotency_key: None,
+        captured_pre_state: None,
+    };
+    let mut audit = BoundedMemoryAuditSink::new(20, 30_000);
+    let evidence = owned
+        .recall(
+            &request, &context, source, &facts, 90, 200, &mut audit, query, 5,
+        )
+        .unwrap();
+    assert_eq!(
+        (evidence.items.len(), evidence.items[0].vector_id),
+        (1, allowed_id)
+    );
+    let banned = [foreign_id, revoked_id, unlisted_id];
+    let turn = abi_sea::composition::prepare_turn(query, "scripted", &evidence);
+    let prompt = &turn.request.messages()[0].content;
+    assert!(prompt.contains("allowed tenant member hello"));
+    for marker in [
+        "FOREIGN_TENANT_SECRET",
+        "REVOKED_MEMBER_SECRET",
+        "UNLISTED_MEMBER_SECRET",
+    ] {
+        assert!(!prompt.contains(marker));
+        assert!(evidence.items.iter().all(|i| !i.snippet.contains(marker)));
+    }
+    assert!(
+        evidence
+            .items
+            .iter()
+            .all(|i| !banned.contains(&i.vector_id))
+    );
+    drop(owned);
+    std::fs::remove_dir_all(path).unwrap();
+}

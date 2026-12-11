@@ -1,5 +1,5 @@
 //! Loopback listener for a TLS reverse proxy; no forwarded authentication headers.
-use crate::{Authority, Error, OidcConfig, Result, oidc::Oidc};
+use crate::{Authority, DEFAULT_AUDIT_WINDOW_SECS, Error, OidcConfig, Result, oidc::Oidc};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -13,6 +13,24 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Optional operator metrics access and audit retention window.
+#[derive(Debug, Clone)]
+pub struct OperatorOptions {
+    /// SHA-256 of the operator bearer token; `None` disables the metrics route.
+    pub token_sha256: Option<[u8; 32]>,
+    /// Audit event window in seconds before now (must be positive at the call site).
+    pub audit_window_secs: i64,
+}
+
+impl Default for OperatorOptions {
+    fn default() -> Self {
+        Self {
+            token_sha256: None,
+            audit_window_secs: DEFAULT_AUDIT_WINDOW_SECS,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct App {
@@ -41,6 +59,24 @@ pub async fn router_with_operator(
     limits: crate::RelayLimits,
     operator_token_sha256: Option<[u8; 32]>,
 ) -> Result<Router> {
+    router_with_operator_options(
+        path,
+        config,
+        limits,
+        OperatorOptions {
+            token_sha256: operator_token_sha256,
+            ..OperatorOptions::default()
+        },
+    )
+    .await
+}
+/// Build with operator token digest and audit retention window.
+pub async fn router_with_operator_options(
+    path: &FilePath,
+    config: OidcConfig,
+    limits: crate::RelayLimits,
+    operator: OperatorOptions,
+) -> Result<Router> {
     let oidc = Oidc::discover(config).await?;
     let mut authority = Authority::open(path, false, &oidc.config.origin)?;
     let relay = crate::Relay::open(&mut authority, limits, now()?)?;
@@ -49,8 +85,9 @@ pub async fn router_with_operator(
         oidc: Arc::new(oidc),
         relay: Arc::new(Mutex::new(relay)),
         operator: Arc::new(crate::operator_http::Operator {
-            digest: operator_token_sha256,
-            ..Default::default()
+            digest: operator.token_sha256,
+            audit_window_secs: operator.audit_window_secs,
+            ..crate::operator_http::Operator::default()
         }),
     }))
 }

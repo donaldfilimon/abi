@@ -34,6 +34,12 @@
 - [ ] Complete milestones 1–11 of
   `docs/superpowers/plans/2026-10-23-complete-abi.md` against the authoritative
   C01–C44 matrix in `docs/verification/2026-10-23-completion-matrix.md`.
+- [x] (2026-12-10, local slices) ABI-local remaining rows advanced on
+  `cursor/complete-abi-local-fcd4`: C09 governed files, C10 desktop catalog,
+  C22 operator namespace (M→U), C19–C21 A6 deepen, C14 scoped membership filter,
+  unsigned Linux/Windows package builders, C38 alerts/export. Receipt
+  `docs/verification/2026-12-10-local-slices-receipt.md`. External/LYLX rows
+  unchanged; full bound cohort gate and C42/C43 remain owner/CI stops.
 - [x] Collect planning baseline process exit 0 and capture initial ABI/WDBX/Abbey
   hashes, file modes, revisions and locked package/default-feature metadata under
   `/Users/donald/.codex/verification/abi-completion-20261023/`.

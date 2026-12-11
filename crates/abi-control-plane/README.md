@@ -79,15 +79,24 @@ separate work.
   `Authorization: Bearer <token>`, or with the wrong token, get `401`. The
   `200` body holds only fixed keys and integers: accounts, active sessions,
   active/revoked nodes, pending pairings, relay jobs by state, audit events by
-  kind over the last 24 hours, and `auth_denied_total`, a process-local count of
-  `401` responses since start. Job states and audit kinds outside the closed
-  internal lists count as `other`.
-- `abi-control-plane metrics DATABASE ORIGIN` prints the same snapshot offline,
-  without `auth_denied_total`.
+  kind over the configured audit window, and `auth_denied_total`, a process-local
+  count of `401` responses since start. Job states and audit kinds outside the
+  closed internal lists count as `other`.
+- `"audit_window_secs"` (positive integer, default `86400`) sets the audit
+  retention window used by the live metrics route. Older audit rows are excluded.
+- `abi-control-plane metrics DATABASE ORIGIN [WINDOW_SECS]` prints the same
+  snapshot offline through `OperatorMetrics::export_json`, without
+  `auth_denied_total`. Omit `WINDOW_SECS` to use one day.
 
-The metrics never contain account, tenant, issuer, subject, session, node or job
-identifiers, tokens, digests or payloads. Alerting, export and audit retention
-remain operator work (C38 is not qualified for staging or public operation).
+Local content-free alerting evaluates the same aggregates through
+`evaluate_alerts` / `export_alerts_json` (fixed codes such as
+`auth_denied_spike` and `queue_depth_high`, plus integers only). Wire thresholds
+in-process; there is no outbound notifier in this crate.
+
+The metrics and alert payloads never contain account, tenant, issuer, subject,
+session, node or job identifiers, tokens, digests or payloads. This local ops
+hardening is for loopback operation only; staging runbook execution and public
+operation stay External (C38/C39/C36).
 
 Operator procedures (revocation, authority replacement, backup and restore,
 upgrade and rollback, shutdown, health and metrics) and their local drills are
