@@ -2,6 +2,15 @@
 
 ## Approved complete-ABI execution (2026-10-23)
 
+- [x] (2026-12-17, C07) Verify that the first relay inspection at local
+  approval expiry returns the owner's committed state, including after reopen.
+  Cover pending and approved previews, unchanged worker history, and zero
+  adapter calls (`governed_tool_reports_durable_expiry_on_first_inspection_after_reopen`,
+  plus `abi` full `./tools/check.sh` including CoreML/Metal, WDBX contract
+  conformance, docs, and release binaries). Abbey's SQLite consumer check is
+  recorded separately in `abbey-omega` (`04c364c`, 17/17 `governed_relay`
+  tests with `expiry.patch` and `process.patch`).
+
 - Planning supplement (2026-10-25):
   [complete ABI, then qualify its LYLX migration](../docs/plans/2026-10-25-complete-abi-and-lylx-handoff.md).
   Retains C01–C44 and separates local delivery, operational release and replacement

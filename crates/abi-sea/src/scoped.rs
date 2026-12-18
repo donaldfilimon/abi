@@ -8,7 +8,7 @@
 //! host-supplied authority facts, then commits required redacted audit before any
 //! store access. No authorization cache is retained.
 //!
-//! When the owner attaches [`RecordMembership`] facts, tenant/member scope and
+//! When the owner attaches [`RecordMembership`](crate::scoped::RecordMembership) facts, tenant/member scope and
 //! current revocation are enforced again on each search hit before ranking or
 //! prompt packing. That is defense in depth for mixed scratch corpora and
 //! retained revoked history; it is not a WDBX erasure API.

@@ -4,7 +4,9 @@ use crate::{Dispatch, DispatchPermit, Error, JobBinding, Result, SignedDeliveryP
 use abi_agent_host::{
     GovernedFactProvider, GovernedFacts, GovernedHost, GovernedLiveExecutor, GovernedOptions,
     GovernedRegistration, GovernedRunReport, GovernedStop, HostBudget, PostconditionObservation,
-    local_approval::{LocalApprovalPreview, LocalApprovalStatus, LocalApprovalStore},
+    local_approval::{
+        LocalApprovalPreview, LocalApprovalState, LocalApprovalStatus, LocalApprovalStore,
+    },
 };
 use abi_agent_runtime::{
     CancellationToken, CollectingSink, ModelEvent, ModelProvider, ModelRequest, RunContext,
@@ -356,12 +358,37 @@ fn local_decision(
     LocalApprovalStatus,
     Option<abi_capability::lifecycle::ExactApproval>,
 )> {
-    let status = store
-        .request_local_approval(preview)
-        .map_err(|_| Error::Denied)?;
+    let digest = preview.digest();
+    let inspect = || {
+        let status = store
+            .request_local_approval(preview)
+            .map_err(|_| Error::Denied)?;
+        if status.call_id != preview.request.call_id || status.preview_digest != digest {
+            return Err(Error::Denied);
+        }
+        Ok(status)
+    };
+    let mut status = inspect()?;
+    let now = clock.now_ms();
     let approval = store
-        .exact_local_approval(&preview.request.call_id, preview.digest(), clock.now_ms())
+        .exact_local_approval(&preview.request.call_id, digest, now)
         .map_err(|_| Error::Denied)?;
+    // The local owner can commit expiry during the exact lookup. Re-read that
+    // same immutable preview before returning an obsolete prompt or decision.
+    let stale = |state| {
+        (state == LocalApprovalState::Approved) != approval.is_some()
+            || (now >= preview.expires_at_ms
+                && matches!(
+                    state,
+                    LocalApprovalState::Pending | LocalApprovalState::Approved
+                ))
+    };
+    if stale(status.state) {
+        status = inspect()?;
+        if stale(status.state) {
+            return Err(Error::Denied);
+        }
+    }
     Ok((status, approval))
 }
 #[allow(clippy::too_many_arguments)]

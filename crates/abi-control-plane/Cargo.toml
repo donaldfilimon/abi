@@ -13,13 +13,15 @@ abi-worker = { workspace = true }
 abi-agent-runtime = { workspace = true }
 abi-agent-host = { workspace = true }
 abi-capability = { workspace = true }
-hpke = { version = "0.13", default-features = false, features = ["alloc", "x25519"] }
-rand = "0.9"
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "x25519", "hkdfsha2", "chacha"] }
+rand = "0.10"
 base64 = "0.22"
 ed25519-dalek = { workspace = true }
-oauth2 = "5.0"
+# Temporary upstream PR 355 replaces chrono (RUSTSEC-2026-0543) with jiff.
+# Return to a registry release once it carries the change.
+oauth2 = { git = "https://github.com/ramosbugs/oauth2-rs.git", rev = "e58e7c2d2b889b45e51f844247c3281e7a2f8f86", version = "5.1.0" }
 jsonwebtoken = { version = "11.1", default-features = false, features = ["aws_lc_rs"] }
-rusqlite = { version = "0.40.1", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

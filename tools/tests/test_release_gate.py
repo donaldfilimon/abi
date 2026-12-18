@@ -149,7 +149,9 @@ echo audit-required >> "$GATE_COMMANDS"
                 source = shutil.which(tool)
                 if source is not None:
                     (root / "bin" / tool).symlink_to(source)
-            env = {**os.environ, "PATH": f"{root / 'bin'}"}
+            # Exercise only the fixture interpreter, even if the caller pinned
+            # a working interpreter for the outer release gate.
+            env = {**os.environ, "PATH": str(root / "bin"), "ABI_PYTHON": ""}
             result = subprocess.run(
                 ["bash", "tools/check.sh"], cwd=root, env=env,
                 text=True, capture_output=True, timeout=30,
@@ -185,7 +187,9 @@ echo audit-required >> "$GATE_COMMANDS"
                 source = shutil.which(tool)
                 if source is not None:
                     (root / "bin" / tool).symlink_to(source)
-            env = {**os.environ, "PATH": f"{root / 'bin'}"}
+            # Exercise only the fixture interpreter, even if the caller pinned
+            # a working interpreter for the outer release gate.
+            env = {**os.environ, "PATH": str(root / "bin"), "ABI_PYTHON": ""}
             result = subprocess.run(
                 ["bash", "tools/check.sh"], cwd=root, env=env,
                 text=True, capture_output=True, timeout=30,

@@ -307,7 +307,7 @@ impl RelayClient {
 /// Bounded exponential reconnect delay with OS-backed jitter; never retries inference.
 #[must_use]
 pub fn reconnect_delay(attempt: u32) -> Duration {
-    use rand::Rng as _;
+    use rand::RngExt as _;
     Duration::from_millis(
         (250u64.saturating_mul(1u64 << attempt.min(5))).min(5000)
             + rand::rng().random_range(0..=250),
