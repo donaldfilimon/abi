@@ -438,12 +438,24 @@ impl crate::discord_gateway::GatewayTransport for DiscordTlsTransport {
             crate::discord_gateway::API_BASE
         );
         let body = serde_json::json!({ "content": content }).to_string();
-        let result = ureq::post(&url)
+        // Bounded, because this runs on the gateway thread, and no redirects:
+        // following one would send the bot token to another address.
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .max_redirects(0)
+            .build()
+            .into();
+        let result = agent
+            .post(&url)
             .header("Authorization", &format!("Bot {}", self.token))
             .header("Content-Type", "application/json")
             .send(&body);
         match result {
-            Ok(_) => Ok(()),
+            Ok(response) if response.status().is_success() => Ok(()),
+            Ok(response) => Err(crate::discord_gateway::GatewayError::Transport(format!(
+                "reply was not accepted: HTTP {}",
+                response.status().as_u16()
+            ))),
             Err(e) => Err(crate::discord_gateway::GatewayError::Transport(
                 e.to_string(),
             )),

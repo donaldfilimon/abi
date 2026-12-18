@@ -6,10 +6,14 @@
 //! training metadata and store profile vectors; the message discloses
 //! `model weights unchanged` rather than claiming a trained net.
 
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use crate::embedding::{EMBED_DIM, count_non_empty_lines, response_embedding, text_embedding};
 use crate::identity::{AgentProfile, KNOWN_PROFILES};
+
+/// Largest dataset file an inspection reads into memory.
+const MAX_DATASET_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Dataset file format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -228,7 +232,11 @@ pub fn confine_training_path(path: &str, root: &Path) -> Result<PathBuf, Trainin
 /// Returns [`TrainingError::InvalidJsonl`] when a JSONL line is not JSON, or
 /// an I/O error for unreadable-but-present files.
 pub fn inspect_dataset(dataset: &DatasetSpec) -> Result<DatasetSummary, TrainingError> {
-    let data = match std::fs::read_to_string(&dataset.path) {
+    inspect_dataset_at(Path::new(&dataset.path), dataset)
+}
+
+fn inspect_dataset_at(path: &Path, dataset: &DatasetSpec) -> Result<DatasetSummary, TrainingError> {
+    let data = match read_dataset(path) {
         Ok(data) => data,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Ok(DatasetSummary {
@@ -245,6 +253,22 @@ pub fn inspect_dataset(dataset: &DatasetSpec) -> Result<DatasetSummary, Training
         records,
         bytes: data.len(),
     })
+}
+
+/// Read a regular file of bounded size. A pipe would block the caller forever
+/// and a device never ends, so neither is opened.
+fn read_dataset(path: &Path) -> std::io::Result<String> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("dataset is not a regular file"));
+    }
+    let mut data = String::new();
+    std::fs::File::open(path)?
+        .take(MAX_DATASET_BYTES + 1)
+        .read_to_string(&mut data)?;
+    if data.len() as u64 > MAX_DATASET_BYTES {
+        return Err(std::io::Error::other("dataset is larger than 256 MiB"));
+    }
+    Ok(data)
 }
 
 fn count_dataset_records(format: DatasetFormat, data: &str) -> Result<usize, TrainingError> {
@@ -288,6 +312,40 @@ pub fn train_inspect(
 ) -> Result<(TrainingResult, DatasetSummary), TrainingError> {
     validate_training_config(config)?;
     let summary = inspect_dataset(&config.dataset)?;
+    Ok(accepted(config, summary))
+}
+
+/// [`train_inspect`] for a caller that may not name arbitrary files: dataset
+/// and artifact paths must resolve under `root`.
+///
+/// # Errors
+///
+/// As [`train_inspect`], plus traversal / outside-root errors.
+pub fn train_inspect_confined(
+    config: &TrainingConfig,
+    root: &Path,
+) -> Result<(TrainingResult, DatasetSummary), TrainingError> {
+    validate_training_config(config)?;
+    confine_training_path(&config.artifact_dir, root)?;
+    let dataset = confine_training_path(&config.dataset.path, root)?;
+    let summary = inspect_dataset_at(&dataset, &config.dataset)?;
+    Ok(accepted(config, summary))
+}
+
+/// The configured training data root: `ABI_TRAIN_DATA_ROOT`, else the process
+/// working directory.
+///
+/// # Errors
+///
+/// [`TrainingError::Io`] when the working directory cannot be read.
+pub fn training_data_root() -> Result<PathBuf, TrainingError> {
+    match std::env::var_os("ABI_TRAIN_DATA_ROOT") {
+        Some(root) if !root.is_empty() => Ok(PathBuf::from(root)),
+        _ => std::env::current_dir().map_err(|err| TrainingError::Io(err.to_string())),
+    }
+}
+
+fn accepted(config: &TrainingConfig, summary: DatasetSummary) -> (TrainingResult, DatasetSummary) {
     // Neural-net training is not yet ported; disclose that weights are unchanged.
     let net_part = "; model weights unchanged";
     let message = format!(
@@ -296,7 +354,7 @@ pub fn train_inspect(
         summary.records,
         summary.bytes,
     );
-    Ok((
+    (
         TrainingResult {
             accepted: true,
             profile: config.profile.clone(),
@@ -309,7 +367,7 @@ pub fn train_inspect(
             response_vector_id: None,
         },
         summary,
-    ))
+    )
 }
 
 /// Persist profile vectors + training metadata into a store, matching Zig's
@@ -405,6 +463,41 @@ mod tests {
         .unwrap();
         assert!(!summary.available);
         assert_eq!(summary.records, 0);
+    }
+
+    #[test]
+    fn confined_training_reads_only_regular_files_under_its_root() {
+        let base = std::env::temp_dir().join(format!("abi-train-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        std::fs::write(root.join("in.txt"), "a\nb\n").unwrap();
+        std::fs::write(base.join("out.txt"), "secret\n").unwrap();
+        let inspect = |path: &str| {
+            let config = TrainingConfig {
+                profile: "abi".into(),
+                dataset: DatasetSpec {
+                    path: path.into(),
+                    format: DatasetFormat::Text,
+                },
+                artifact_dir: "out".into(),
+            };
+            train_inspect_confined(&config, &root).map(|(result, _)| result)
+        };
+        let inside = inspect("in.txt").unwrap();
+        assert_eq!(inside.records_stored, 2);
+        assert_eq!(inside.dataset_path, "in.txt");
+        assert!(inspect("folder").is_err());
+        let outside = base.join("out.txt");
+        assert_eq!(
+            inspect(outside.to_str().unwrap()).unwrap_err(),
+            TrainingError::PathOutsideRoot
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+            assert_eq!(inspect("link").unwrap_err(), TrainingError::PathOutsideRoot);
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

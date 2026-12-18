@@ -6,6 +6,7 @@ use abi_agent_host::{
     PostconditionObservation, Postconditions, ToolExecutionContext,
     governed_files::{
         ApprovedFileOp, FileBackend, FileError, FileOp, GovernedFileExecutor, PriorState,
+        StdFileBackend,
     },
 };
 use abi_agent_runtime::{CancellationToken, ToolCall};
@@ -586,4 +587,36 @@ fn failed_effect_has_no_evidence_even_when_upstream_claims_verified() {
             "{outcome:?}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn real_replace_swaps_whole_contents_and_refuses_special_files() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let root = std::env::temp_dir().join(format!("abi-governed-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("folder")).unwrap();
+    let file = root.join("a.sh");
+    std::fs::write(&file, "old").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let before = std::fs::metadata(&file).unwrap().ino();
+    let workspace = root.to_str().unwrap();
+    let mut backend = StdFileBackend;
+
+    backend.replace(workspace, "a.sh", "new").unwrap();
+    assert_eq!(backend.read(workspace, "a.sh").unwrap(), "new");
+    assert_eq!(
+        backend.observe_prior_digest(workspace, "a.sh").unwrap(),
+        Some(bytes_digest(b"new"))
+    );
+    let after = std::fs::metadata(&file).unwrap();
+    assert_ne!(
+        after.ino(),
+        before,
+        "an in-place write could be torn by a crash"
+    );
+    assert_eq!(after.permissions().mode() & 0o777, 0o750);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "no leftovers");
+    assert!(backend.read(workspace, "folder").is_err());
+    assert!(backend.observe_prior_digest(workspace, "folder").is_err());
+    std::fs::remove_dir_all(root).unwrap();
 }

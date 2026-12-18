@@ -28,7 +28,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use std::{
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -193,8 +193,8 @@ impl FileBackend for StdFileBackend {
         relative_path: &str,
     ) -> Result<Option<Digest>, FileError> {
         let path = resolve_under_workspace(workspace_root, relative_path)?;
-        match fs::read(&path) {
-            Ok(bytes) => Ok(Some(bytes_digest(&bytes))),
+        match open_regular(&path).and_then(digest_file) {
+            Ok(digest) => Ok(Some(digest)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(_) => Err(FileError::Uncertain("file_observe_uncertain")),
         }
@@ -202,10 +202,16 @@ impl FileBackend for StdFileBackend {
 
     fn read(&mut self, workspace_root: &str, relative_path: &str) -> Result<String, FileError> {
         let path = resolve_under_workspace(workspace_root, relative_path)?;
-        let bytes = fs::read(&path).map_err(|error| match error.kind() {
-            ErrorKind::NotFound => FileError::Refused("file_missing"),
-            _ => FileError::Uncertain("file_read_uncertain"),
-        })?;
+        let mut bytes = Vec::new();
+        open_regular(&path)
+            .and_then(|file| {
+                file.take(MAX_CONTENT_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(|error| match error.kind() {
+                ErrorKind::NotFound => FileError::Refused("file_missing"),
+                _ => FileError::Uncertain("file_read_uncertain"),
+            })?;
         if bytes.len() > MAX_CONTENT_BYTES {
             return Err(FileError::Refused("file_content_too_large"));
         }
@@ -249,13 +255,7 @@ impl FileBackend for StdFileBackend {
         if !path.is_file() {
             return Err(FileError::Refused("file_missing"));
         }
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&path)
-            .map_err(|_| FileError::Uncertain("file_replace_uncertain"))?;
-        file.write_all(content.as_bytes())
-            .and_then(|()| file.sync_all())
+        replace_whole(&path, content.as_bytes())
             .map_err(|_| FileError::Uncertain("file_replace_uncertain"))
     }
 
@@ -599,6 +599,58 @@ fn valid_content(content: &str) -> bool {
         && content
             .chars()
             .all(|c| !c.is_control() || c == '\n' || c == '\t' || c == '\r')
+}
+
+/// Open a regular file only: reading a pipe would block this executor forever.
+fn open_regular(path: &Path) -> std::io::Result<fs::File> {
+    if fs::metadata(path)?.is_file() {
+        fs::File::open(path)
+    } else {
+        Err(std::io::Error::other("not a regular file"))
+    }
+}
+
+/// Digest a file of any size without holding it in memory.
+fn digest_file(mut file: fs::File) -> std::io::Result<Digest> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match file.read(&mut buffer)? {
+            0 => return Ok(Digest::from_bytes(hasher.finalize().into())),
+            count => hasher.update(&buffer[..count]),
+        }
+    }
+}
+
+/// Swap in complete new contents, so an interrupted replace leaves the old file
+/// whole instead of truncated.
+fn replace_whole(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no parent directory"))?;
+    let temporary = parent.join(format!(
+        ".abi-replace-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos())
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let replaced = fs::metadata(path)
+        .and_then(|metadata| file.set_permissions(metadata.permissions()))
+        .and_then(|()| file.write_all(content))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temporary, path));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    replaced?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
 fn resolve_under_workspace(

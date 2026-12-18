@@ -29,8 +29,9 @@
 use std::fmt::Write as _;
 
 use abi_ai::{
-    EMBED_DIM, PROFILE_LABELS, TrainingConfig, TrainingResult, analyze_sentiment, complete,
-    select_best_profile, text_embedding, train_inspect, training_store_key, training_store_value,
+    DatasetSummary, EMBED_DIM, PROFILE_LABELS, TrainingConfig, TrainingError, TrainingResult,
+    analyze_sentiment, complete, select_best_profile, text_embedding, train_inspect,
+    train_inspect_confined, training_data_root, training_store_key, training_store_value,
     training_vectors,
 };
 use abi_sea::{LearnLoopConfig, LearnPersistenceStatus, run_learn_loop};
@@ -310,11 +311,16 @@ pub fn report_learn(
 /// error, matching the handler's Internal-vs-text split for empty completion
 /// input — except training validation is always a tool-body error string.
 pub fn run_train(config: &TrainingConfig) -> Result<String, WdbxStatsError> {
+    let inspected = training_data_root().and_then(|root| train_inspect_confined(config, &root));
+    if let Err(err) = &inspected {
+        return Ok(format!("error: {err}"));
+    }
     let mut store = open_wdbx_store()?;
-    Ok(report_train(
+    Ok(report_inspected(
         store.as_mut(),
         config,
         abi_foundation::time::unix_ms(),
+        inspected,
     ))
 }
 
@@ -325,7 +331,16 @@ pub fn report_train(
     config: &TrainingConfig,
     now_ms: i64,
 ) -> String {
-    let (mut result, _summary) = match train_inspect(config) {
+    report_inspected(store, config, now_ms, train_inspect(config))
+}
+
+fn report_inspected(
+    store: Option<&mut VersionedStore>,
+    config: &TrainingConfig,
+    now_ms: i64,
+    inspected: Result<(TrainingResult, DatasetSummary), TrainingError>,
+) -> String {
+    let (mut result, _summary) = match inspected {
         Ok(pair) => pair,
         Err(err) => return format!("error: {err}"),
     };
