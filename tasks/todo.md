@@ -2,6 +2,10 @@
 
 ## Approved complete-ABI execution (2026-10-23)
 
+- [x] (2026-12-19, C11 local) Scheduled gateway heartbeats across idle reads,
+  retained partial WebSocket frames and closed on a missing acknowledgment.
+  Verified with a local TLS peer. Live Discord acceptance remains external.
+
 - [x] (2026-12-17, C07) Verify that the first relay inspection at local
   approval expiry returns the owner's committed state, including after reopen.
   Cover pending and approved previews, unchanged worker history, and zero

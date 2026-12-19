@@ -14,6 +14,8 @@ use crate::discord_routing::{MAX_MESSAGE_CONTENT_BYTES, route_discord_message, t
 use crate::payload::build_discord_identify_body;
 use crate::{ConnectorError, Result};
 use serde_json::Value;
+use std::hash::{BuildHasher, RandomState};
+use std::time::{Duration, Instant};
 
 /// Discord gateway WebSocket endpoint (v10, JSON encoding).
 pub const GATEWAY_URL: &str = "wss://gateway.discord.gg/?v=10&encoding=json";
@@ -98,10 +100,28 @@ impl std::fmt::Display for GatewayError {
 
 impl std::error::Error for GatewayError {}
 
+/// A heartbeat deadline does not consume a message or end the stream.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GatewayRead {
+    /// One complete gateway payload.
+    Message(String),
+    /// End of stream.
+    Closed,
+    /// No complete payload was available before the deadline.
+    HeartbeatDue,
+}
+
 /// Transport surface used by [`Gateway::run`].
 pub trait GatewayTransport {
     /// Read the next JSON text message (owned), or `None` at end-of-stream.
     fn read_message(&mut self) -> std::result::Result<Option<String>, GatewayError>;
+    /// Blocking transports must wake at the deadline and retain partial frames.
+    /// The default supports finite, nonblocking scripted transports.
+    fn read_until(&mut self, _deadline: Instant) -> std::result::Result<GatewayRead, GatewayError> {
+        Ok(self
+            .read_message()?
+            .map_or(GatewayRead::Closed, GatewayRead::Message))
+    }
     /// Send a JSON text frame (gateway opcodes).
     fn send_text(&mut self, text: &str) -> std::result::Result<(), GatewayError>;
     /// Send a REST reply to `channel_id`.
@@ -152,7 +172,14 @@ impl Gateway {
         let mut seq: Option<i64> = None;
 
         let hello = transport.read_message()?.ok_or(GatewayError::ClosedEarly)?;
-        parse_heartbeat_interval(&hello).ok_or(GatewayError::MissingHeartbeatInterval)?;
+        let interval =
+            parse_heartbeat_interval(&hello).ok_or(GatewayError::MissingHeartbeatInterval)?;
+        // Stagger the first heartbeat across clients, then keep the cadence
+        // independent of dispatches and server-requested extra heartbeats.
+        let jitter = RandomState::new().hash_one(()) % interval;
+        let interval = Duration::from_millis(interval);
+        let mut deadline = Instant::now() + Duration::from_millis(jitter);
+        let mut awaiting_ack = false;
 
         let identify = build_identify(&self.config)?;
         transport.send_text(&identify)?;
@@ -162,8 +189,19 @@ impl Gateway {
             if max_message_events.is_some_and(|m| stats.message_events >= m) {
                 break;
             }
-            let Some(msg) = transport.read_message()? else {
-                break;
+            let msg = match transport.read_until(deadline)? {
+                GatewayRead::Closed => break,
+                GatewayRead::Message(msg) => msg,
+                GatewayRead::HeartbeatDue => {
+                    if awaiting_ack {
+                        return Err(GatewayError::Transport("heartbeat ACK not received".into()));
+                    }
+                    transport.send_text(&build_heartbeat(seq))?;
+                    stats.heartbeats_sent += 1;
+                    awaiting_ack = true;
+                    deadline = Instant::now() + interval;
+                    continue;
+                }
             };
             stats.message_events += 1;
 
@@ -181,7 +219,7 @@ impl Gateway {
                     transport.send_text(&identify2)?;
                     stats.identified = true;
                 }
-                11 => {}
+                11 => awaiting_ack = false,
                 0 => {
                     if let Some(s) = parse_seq(&msg) {
                         seq = Some(s);
@@ -315,11 +353,18 @@ fn parse_seq(msg: &str) -> Option<i64> {
     v.get("s")?.as_i64()
 }
 
-fn parse_heartbeat_interval(msg: &str) -> Option<i64> {
+fn parse_heartbeat_interval(msg: &str) -> Option<u64> {
     let v: Value = serde_json::from_str(msg).ok()?;
-    let d = v.get("d")?;
-    d.get("heartbeat_interval")
-        .and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64)))
+    if v.get("op")?.as_i64()? != 10 {
+        return None;
+    }
+    // Discord has also encoded whole millisecond values as JSON floats.
+    let millis = v.get("d")?.get("heartbeat_interval")?.as_f64()?;
+    if millis.fract() != 0.0 || !(1.0..=f64::from(u32::MAX)).contains(&millis) {
+        return None;
+    }
+    #[allow(clippy::cast_sign_loss)]
+    Some(millis as u64)
 }
 
 struct MessageCreate {
@@ -354,6 +399,23 @@ fn extract_message_create(msg: &str) -> Option<MessageCreate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_hello_with_a_positive_interval_can_start_the_heartbeat_timer() {
+        assert_eq!(
+            parse_heartbeat_interval(r#"{"op":10,"d":{"heartbeat_interval":41250.0}}"#),
+            Some(41_250)
+        );
+        for msg in [
+            r#"{"op":0,"d":{"heartbeat_interval":45000}}"#,
+            r#"{"op":10,"d":{"heartbeat_interval":0}}"#,
+            r#"{"op":10,"d":{"heartbeat_interval":-1}}"#,
+            r#"{"op":10,"d":{"heartbeat_interval":0.5}}"#,
+            r#"{"op":10,"d":{"heartbeat_interval":1e25}}"#,
+        ] {
+            assert_eq!(parse_heartbeat_interval(msg), None);
+        }
+    }
 
     #[test]
     fn gateway_debug_never_exposes_the_token() {
