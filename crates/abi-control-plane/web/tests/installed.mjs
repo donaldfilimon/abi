@@ -1,6 +1,7 @@
 // Manual macOS check launched by the Rust test issuer. Only the authority
 // comes from the installed archive. All user-node clients are local examples.
 import { isDeepStrictEqual } from 'node:util';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { click, signIn, until, upload, wait } from './lifecycle.mjs';
 
@@ -92,6 +93,58 @@ async function submit(view, name, command = 'prepare-durable', text = prompt) {
   await wait(view, `document.getElementById('job-${id}')?.textContent.includes('queued')`);
   return id;
 }
+
+async function refuseToolOnModelNode() {
+  stage = 'refuse tool preparation on a model-only enrollment';
+  const proposal = join(profile, 'proposal.json');
+  const destination = join(profile, 'tool-job');
+  const revision = 'scratch-create-v1';
+  await Bun.write(proposal, JSON.stringify({
+    protocol: 'abi.governed-tool.v1', tool: 'create_scratch', revision,
+    parameters: { content: 'Synthetic tool proposal' },
+  }));
+  const result = Bun.spawnSync({
+    cmd: [client('relay_job'), 'prepare-tool', node, proposal, destination, revision],
+    timeout: 5000, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+  });
+  check(result.exitCode === 1 && !result.stdout.length &&
+    result.stderr.toString().startsWith('Local job operation refused') && !existsSync(destination));
+  console.log('Model-only enrollment refused tool preparation before creating a job directory.');
+}
+
+async function retryReceipts(view) {
+  // A reload loses the page-local job list. Upload the original sealed files,
+  // never a replacement submission with a fresh job ID.
+  const states = [['first', 'completed'], ['cancelled', 'cancelled'], ['interrupted', 'unresolved']];
+  check(await view.evaluate('document.querySelector("#jobs").childElementCount === 0'));
+  let matches = true;
+  for (const [name, state] of states) {
+    stage = 'reopen ' + state + ' receipt after reload';
+    const file = await Bun.file(join(profile, name, 'submission.json')).json();
+    const id = file.submission.binding.job_id;
+    await upload(view, file);
+    await wait(view, `document.getElementById("job-${id}")?.textContent.includes("${state}") && !document.querySelector("#job-file").value`);
+    const text = await view.evaluate('document.querySelector("#message").textContent');
+    const queued = /queued/i.test(text);
+    console.log('Retried ' + state + ' receipt. UI reported queued:', queued);
+    matches &&= !queued && text.includes(state) && !/refused|denied/i.test(text);
+    const page = await view.evaluate(`api('/v2/jobs/${id}/delivery?after=0')`);
+    check(page.receipt.state === state && page.receipt.binding.job_id === id);
+    // The relay restarted and has no transient ciphertext. A missing page
+    // should keep the initial cursor and the original result commitment.
+    check(!page.packets.length && page.next === 0);
+    if (state === 'completed') {
+      check(page.manifest?.terminal_digest);
+      await click(view, '#job-' + id + ' button:first-of-type');
+      await wait(view, 'document.querySelector("#message").textContent.includes("worker to reconnect")');
+    } else {
+      check(!page.manifest?.terminal_digest);
+    }
+  }
+  stage = 'show existing receipt states instead of a new queue confirmation';
+  check(matches && await view.evaluate('document.querySelector("#jobs").childElementCount') === states.length);
+}
+
 async function startWorker(initialize) {
   stage = 'start local probe worker';
   const worker = start(client('relay_worker'), node, ...(initialize ? ['--initialize'] : []),
@@ -128,7 +181,16 @@ async function echo(view, name, prior) {
         await Bun.sleep(150);
         return false;
       }
-      check(isDeepStrictEqual(recovered.packets, prior.packets));
+      check(recovered.packets.filter(p => p.kind === 'terminal').length === 1 &&
+        isDeepStrictEqual(recovered.packets, prior.packets));
+      const directory = join(profile, 'first');
+      const file = join(directory, 'recovered.json');
+      const ack = join(directory, 'delivery-ack.json');
+      const original = await Bun.file(ack).json();
+      await Bun.write(file, JSON.stringify(recovered));
+      run(client('relay_job'), 'import', directory, file);
+      check(isDeepStrictEqual(await Bun.file(ack).json(), original));
+      check(run(client('relay_job'), 'open-durable', directory).trim() === prompt);
       return true;
     });
     console.log('The restarted worker restored byte-identical encrypted packets before the next request.');
@@ -197,20 +259,25 @@ async function exercise() {
   check(refusedStart.exitCode === 1 && !refusedStart.stdout.length &&
     refusedStart.stderr.toString().startsWith('Worker refused startup'));
   await pair(view, identity, true);
+  await refuseToolOnModelNode();
   stage = 'cancel queued job';
-  const cancelled = await submit(view, 'cancelled', 'prepare');
+  const cancelled = await submit(view, 'cancelled');
   await click(view, '#job-' + cancelled + ' button:last-child');
   await wait(view, `document.getElementById('job-${cancelled}').textContent.includes('cancelled')`);
   await rejectLegacy(view);
   const first = await echo(view, 'first');
+  // No worker is running. A queued handoff at authority restart is unresolved.
+  await submit(view, 'interrupted', 'prepare-durable', 'Interrupted local handoff');
   stage = 'reopen authority and enrolled workspace';
   await stop(server);
   server = await serve();
+  await view.navigate('about:blank');
   await view.navigate(origin);
   await wait(view, 'document.querySelector("#nodes")?.textContent.includes("Enrolled")');
   check(await view.evaluate('document.querySelector("#tenant").textContent') === identity);
   const previous = await view.evaluate(`api('/v1/jobs/${cancelled}')`);
   check(previous.receipt.state === 'cancelled' && !previous.result);
+  await retryReceipts(view);
   check(run(client('relay_job'), 'open-durable', join(profile, 'first')).trim() === prompt);
   await checkRepeatedInput(view);
   // A refusal must not leave a partial journal entry that blocks startup.

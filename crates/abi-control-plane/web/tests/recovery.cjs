@@ -3,10 +3,31 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-function browser() {
+const tick = () => new Promise(setImmediate);
+function browser(reply) {
   const handlers = new Map(); const nodes = new Map(); const posts = [];
-  const element = id => { if (!nodes.has(id)) nodes.set(id, { files: [], value: '', replaceChildren() {}, addEventListener(event, fn) { handlers.set(`${id}:${event}`, fn); } }); return nodes.get(id); };
-  const context = vm.createContext({ document: { getElementById: element, cookie: '' }, location: { origin: 'http://127.0.0.1:3000' }, fetch: async (url, options) => { if (options.method === 'POST') posts.push({ url, body: JSON.parse(options.body) }); return { ok: false, status: 401 }; } });
+  function node(id) {
+    return {
+      files: [], value: '', children: [], listeners: {},
+      replaceChildren() { this.children = []; },
+      append(...items) { this.children.push(...items); },
+      addEventListener(event, fn) {
+        this.listeners[event] = fn;
+        if (id) handlers.set(`${id}:${event}`, fn);
+      },
+      click() { this.listeners.click?.(); },
+    };
+  }
+  const element = id => { if (!nodes.has(id)) nodes.set(id, node(id)); return nodes.get(id); };
+  const context = vm.createContext({
+    document: { getElementById: element, createElement: () => node(), cookie: '' },
+    location: { origin: 'http://127.0.0.1:3000' }, Blob, URL, setTimeout: fn => fn(),
+    fetch: async (url, options) => {
+      if (options.method === 'POST') posts.push({ url, body: options.body && JSON.parse(options.body) });
+      if (reply && url !== '/v1/account') return { ok: true, status: 200, json: () => reply(url) };
+      return { ok: false, status: 401 };
+    },
+  });
   vm.runInContext(fs.readFileSync(`${__dirname}/../app.js`, 'utf8'), context);
   return { context, element, handlers, posts };
 }
@@ -14,11 +35,11 @@ function submission() {
   const id = 'a1b2c3d4-1234-4321-8765-a1b2c3d4e5f6';
   return { submission: { binding: { protocol: 'abi.relay-job.v1', audience: 'http://127.0.0.1:3000', job_id: id, account_id: id, tenant_id: id, node_id: id, capability: 'model.infer', expires_at: 200, submitted_at: 100, max_result_bytes: 65536, reply_key: Array(32).fill(1) }, payload: { encapsulated_key: Array(32).fill(2), ciphertext: Array(32).fill(3) } }, delivery: { until_unix_s: 86500, binding_digest: 'a'.repeat(43), submission_digest: 'b'.repeat(43) } };
 }
-async function upload(value) {
-  const b = browser(); await new Promise(setImmediate);
+async function upload(value, b = browser()) {
+  await tick();
   b.element('job-file').files = [{ size: 1024, text: async () => JSON.stringify(value) }];
   b.handlers.get('submit-job:submit')({ preventDefault() {} });
-  await new Promise(setImmediate); return b;
+  await tick(); return b;
 }
 test('durable wrapper uses v2 and excludes private keys and plaintext', async () => {
   assert.equal((await upload(submission())).posts[0].url, '/v2/jobs');
@@ -40,4 +61,68 @@ test('governed tool ciphertext requires durable wrapper and offers no decision a
   assert.equal((await upload(value.submission)).posts.length, 0);
   value.approval = { decision: 'approved' };
   assert.equal((await upload(value)).posts.length, 0);
+});
+
+test('retrying a durable upload keeps the next page, including the last legal delta cursor', async () => {
+  const file = submission();
+  const receipt = { binding: file.submission.binding, state: 'completed' };
+  const cursors = [];
+  const pages = [
+    { packets: [{ kind: 'delta' }], next: 1 },
+    { packets: Array(15).fill({ kind: 'delta' }), next: 16 },
+    { packets: [{ kind: 'terminal' }], next: 16 },
+    { packets: [], next: 0 },
+  ];
+  const b = browser(url => {
+    if (url === '/v2/jobs') return receipt;
+    cursors.push(url.split('?after=')[1]);
+    return { receipt, policy: { policy: { until_unix_s: 99999999999 } }, ...pages.shift() };
+  });
+  for (let i = 0; i < 4; i++) {
+    await upload(file, b);
+    b.element('job-' + receipt.binding.job_id).children[1].click();
+    await tick();
+    if (i < 2) assert.match(b.element('message').textContent, /page downloaded/);
+    if (i === 2) assert.match(b.element('message').textContent, /result downloaded/);
+  }
+  assert.deepEqual(cursors, ['0', '1', '16', '0']);
+  assert.match(b.element('message').textContent, /Recovering/);
+});
+
+test('an earlier watch cannot restore a job after the cancellation receipt', async () => {
+  const file = submission();
+  const binding = file.submission.binding;
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const b = await upload(file, browser(url => {
+    if (url === '/v2/jobs') return { binding, state: 'queued' };
+    if (url.endsWith('/cancel')) return { binding, state: 'cancelled' };
+    return pending;
+  }));
+  const row = b.element('job-' + binding.job_id);
+  row.children[2].click();
+  await tick();
+  row.children[3].click();
+  await tick();
+  assert.match(b.element('message').textContent, /cancelled/);
+  release({ receipt: { binding, state: 'dispatched' }, policy: { policy: { until_unix_s: 0 } } });
+  await tick();
+  assert.match(b.element('message').textContent, /cancelled/);
+  assert.match(row.children[0].textContent, /cancelled/);
+  assert.equal(row.children[2].textContent, 'Watch encrypted stream');
+});
+
+test('receipt messages reflect the current state and leave uncertainty unresolved', async () => {
+  const file = submission();
+  for (const [state, expected] of [
+    ['queued', /queued/], ['offered', /offered/], ['dispatched', /dispatched/],
+    ['cancel_requested', /Cancellation requested/], ['cancelled', /cancelled/],
+    ['completed', /completed/], ['expired', /expired/], ['unresolved', /unresolved/],
+  ]) {
+    const b = await upload(file, browser(() => ({ binding: file.submission.binding, state })));
+    const status = b.element('message').textContent;
+    assert.match(status, expected);
+    if (state !== 'queued') assert.doesNotMatch(status, /queued/);
+    if (state === 'unresolved') assert.doesNotMatch(status, /refused|denied|failed|completed/);
+  }
 });

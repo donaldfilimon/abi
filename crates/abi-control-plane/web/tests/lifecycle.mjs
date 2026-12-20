@@ -112,7 +112,7 @@ async function run() {
   check(await bob.evaluate('document.querySelector("#jobs").childElementCount === 9'));
   stage = 'cancel a queued job and reuse its slot';
   await click(alice, '#jobs li:first-child button:last-child');
-  await wait(alice, 'document.querySelector("#message").textContent.includes("Cancellation requested")');
+  await wait(alice, 'document.querySelector("#message").textContent.includes("job was cancelled")');
   await add(alice, a[10]);
 
   stage = 'revoke and recover the first account';

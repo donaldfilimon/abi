@@ -62,21 +62,52 @@ const durableJobs = new Map();
 let watchGeneration = 0;
 refresh();
 function stopWatching() { watchGeneration += 1; for (const token of watchedJobs.values()) token.active = false; watchedJobs.clear(); durableJobs.clear(); }
-function showJob(receipt, frameCount = 0) {
+// A repeat upload returns the existing receipt, even after a page reload.
+function receiptMessage(receipt) {
+  switch (receipt.state) {
+    case 'queued': return 'Encrypted job queued on your enrolled node.';
+    case 'offered': return 'The relay offered this job to your node. Check its status there.';
+    case 'dispatched': return 'The relay dispatched this job. Watch the stream for encrypted output.';
+    case 'cancel_requested': return 'Cancellation requested. Waiting for the worker to confirm it stopped.';
+    case 'cancelled': return 'This job was cancelled.';
+    case 'completed': return 'This job already completed. Check for encrypted output or reopen the saved result locally.';
+    case 'expired': return 'This job expired.';
+    case 'unresolved': return 'The outcome is unresolved. Check the original job on your node before starting new work.';
+    default: return 'Job status unavailable. Check your node.';
+  }
+}
+function showJob(receipt, frameCount) {
   const id = receipt.binding.job_id;
   const durable = durableJobs.get(id);
+  // A pending poll must not replace a confirmed cancellation with older data.
+  const watching = watchedJobs.get(id);
+  if (watching && ['cancelled', 'expired'].includes(receipt.state)) {
+    watching.active = false;
+    watchedJobs.delete(id);
+  }
   let item = document.getElementById(`job-${id}`);
   if (!item) { item = document.createElement('li'); item.id = `job-${id}`; element('jobs').prepend(item); }
-  item.replaceChildren(); const label = document.createElement('p'); label.textContent = `${id} · ${receipt.state} · ${frameCount} encrypted frames`; item.append(label);
+  item.replaceChildren(); const label = document.createElement('p'); label.textContent = `${id} · ${receipt.state}`;
+  if (frameCount !== undefined) label.textContent += ` · ${frameCount} encrypted frames`;
+  item.append(label);
   const refresh = document.createElement('button'); refresh.className = 'secondary'; refresh.textContent = 'Download encrypted output';
   refresh.addEventListener('click', () => run(async current => {
     const view = await api(durable ? `/v2/jobs/${encodeURIComponent(id)}/delivery?after=${durable.after}` : `/v1/jobs/${encodeURIComponent(id)}`); if (!current()) return; showJob(view.receipt, view.frames?.length || view.packets?.length || 0);
-    if (durable) { message(deliveryLabel(view)); durable.after = view.next < 16 ? view.next : 0; }
     if (view.result || view.frames?.length || view.packets?.length) {
       const url = URL.createObjectURL(new Blob([JSON.stringify(view)], { type: 'application/json' }));
       const link = document.createElement('a'); link.href = url; link.download = `abi-result-${id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-      message('Encrypted result downloaded. Open it with your local client and private reply key.');
-    } else { message(`Job ${view.receipt.state}. ${view.receipt.state === 'completed' ? 'Encrypted output is no longer held by the relay.' : ''}`); }
+      // The terminal packet can follow delta 16 on its own page. Only a
+      // complete download should start over on the next click.
+      if (durable) {
+        const terminal = view.packets.some(p => p.kind === 'terminal');
+        durable.after = terminal ? 0 : view.next;
+        message(terminal
+          ? 'Encrypted result downloaded. Import it with your local client.'
+          : 'Encrypted page downloaded. Import it locally and check for the next page.');
+      } else { message('Encrypted result downloaded. Open it with your local client and private reply key.'); }
+    } else if (!durable && view.receipt.state === 'completed') {
+      message('This job completed. Encrypted output is no longer held by the relay.');
+    } else { message(durable ? deliveryLabel(view) : receiptMessage(view.receipt)); }
   })); item.append(refresh);
   const watch = document.createElement('button'); watch.className = 'secondary'; watch.textContent = watchedJobs.has(id) ? 'Watching encrypted stream' : 'Watch encrypted stream';
   watch.addEventListener('click', () => {
@@ -87,10 +118,14 @@ function showJob(receipt, frameCount = 0) {
       try {
         const view = await api(durable ? `/v2/jobs/${encodeURIComponent(id)}/delivery?after=0` : `/v1/jobs/${encodeURIComponent(id)}`);
         if (!token.active) return;
+        const done = durable
+          ? Date.now() >= view.policy.policy.until_unix_s * 1000 ||
+            (view.manifest?.terminal_digest && view.packets?.some(p => p.kind === 'terminal'))
+          : !['queued', 'offered', 'dispatched', 'cancel_requested'].includes(view.receipt.state);
+        if (done) { token.active = false; watchedJobs.delete(id); }
         showJob(view.receipt, view.frames?.length || view.packets?.length || 0);
         if (durable) message(deliveryLabel(view));
-        if ((!durable && !['queued', 'offered', 'dispatched', 'cancel_requested'].includes(view.receipt.state)) || (durable && (Date.now() >= view.policy.policy.until_unix_s * 1000 || view.manifest?.terminal_digest && view.packets?.some(p => p.kind === 'terminal')))) { token.active = false; watchedJobs.delete(id); return; }
-        setTimeout(poll, 1000);
+        if (token.active) setTimeout(poll, 1000);
       } catch (error) { if (!token.active) return; token.active = false; watchedJobs.delete(id); message(error.message); }
     }; poll();
   }); item.append(watch);
@@ -100,7 +135,7 @@ function showJob(receipt, frameCount = 0) {
       const receipt = await api(`/v1/jobs/${encodeURIComponent(id)}/cancel`, 'POST');
       if (!current()) return;
       showJob(receipt);
-      message('Cancellation requested. Running work is cancelled only after the worker confirms it stopped.');
+      message(receiptMessage(receipt));
     })); item.append(cancel);
   }
 }
@@ -112,8 +147,9 @@ element('submit-job').addEventListener('submit', event => { event.preventDefault
   if (!durable && !isSealedSubmission(submission)) throw new Error('Choose a sealed job from the local client. Plaintext or unexpected fields will not be uploaded.');
   const receipt = await api(durable ? '/v2/jobs' : '/v1/jobs', 'POST', submission);
   if (!current()) return;
-  if (durable) durableJobs.set(receipt.binding.job_id, { after: 0 });
-  showJob(receipt); element('job-file').value = ''; message('Encrypted job queued on your enrolled node.');
+  const id = receipt.binding.job_id;
+  if (durable && !durableJobs.has(id)) durableJobs.set(id, { after: 0 });
+  showJob(receipt); element('job-file').value = ''; message(receiptMessage(receipt));
 }); });
 
 function isSealedSubmission(value, allowTools = false) {
@@ -148,10 +184,10 @@ function isDeliveryAck(value) {
 }
 function deliveryLabel(page) {
   if (Date.now() >= page.policy.policy.until_unix_s * 1000) return 'Delivery retention expired.';
-  if (page.cancelled) return 'Cancellation requested or acknowledged; only the verified saved prefix can be imported.';
-  if (page.receipt.state === 'unresolved') return page.packets?.length ? 'Partial output; execution remains unresolved.' : 'Worker output unavailable; waiting for the enrolled worker to recover delivery.';
-  if (page.receipt.state === 'completed') return page.packets?.some(p => p.kind === 'terminal') ? 'Encrypted completion available. Import locally, then upload its receipt acknowledgement.' : 'Recovering encrypted completion from your worker.';
-  return 'Worker running or recovering delivery. Encrypted output is verified by your local client.';
+  if (page.cancelled) return receiptMessage(page.receipt) + ' Only the verified saved prefix can be imported.';
+  if (page.receipt.state === 'unresolved') return page.packets?.length ? 'Partial output; execution remains unresolved.' : 'Worker output unavailable. ' + receiptMessage(page.receipt);
+  if (page.receipt.state === 'completed') return page.packets?.some(p => p.kind === 'terminal') ? 'Encrypted completion available. Import locally, then upload its receipt acknowledgement.' : 'This job completed. Recovering encrypted output requires your worker to reconnect.';
+  return receiptMessage(page.receipt);
 }
 element('ack-job').addEventListener('submit', event => { event.preventDefault(); run(async current => {
   const file = element('ack-file').files[0]; if (!file || file.size > 4096) throw new Error('Choose a bounded local receipt acknowledgement.');
