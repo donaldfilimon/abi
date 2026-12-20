@@ -118,11 +118,20 @@ restore a stale backup.
 ./target/debug/abi-control-plane metrics /tmp/abi-account-demo/authority.sqlite http://127.0.0.1:3000
 ```
 
-**Drill.** `drill_restore_preserves_revocation_and_deletion`: revoke one node
-and delete one account, stop the service, copy the closed database file, and
-reopen from the copy. The revoked node and the deleted account's node are still
-refused, the deleted account is absent, and an unaffected node still
-authenticates.
+**Drill.** `drill_restore_preserves_revocation_and_deletion` issues a signed
+dispatch permit and stops without a worker outcome. Before the backup, it
+revokes a different node and deletes a second account. It copies the closed
+database, opens the restored relay and reopens it after the execution deadline.
+The revoked node and the deleted account's node must remain refused. The
+unaffected node can authenticate.
+
+Without worker evidence, keep the dispatch `unresolved`. A duplicate submission
+before expiry can retrieve only that state. After expiry the submission must
+be refused. Neither inspection nor polling may grant fresh work. Check for a
+single dispatch and recovery event, one unresolved job, no queue-depth alert,
+and only fixed labels and counts in the exported metrics. A missing terminal
+record cannot establish whether an effect occurred. This drill covers the
+authority copy and excludes stale backups and independent worker storage.
 
 ## 4. Binary upgrade and rollback
 
