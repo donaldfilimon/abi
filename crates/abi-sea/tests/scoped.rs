@@ -1,5 +1,7 @@
 //! Canonical authorization precedes all recall operations.
 mod common;
+#[path = "scoped/turn.rs"]
+mod turn;
 use abi_agent_runtime::CancellationToken;
 use abi_capability::{source::*, *};
 use abi_sea::scoped::*;
@@ -108,8 +110,26 @@ fn canonical_read_gate_precedes_recall_and_fails_closed() {
     assert_eq!(evidence.items.len(), 1);
     assert_eq!(evidence.items[0].provenance, owner_provenance);
     assert_eq!(evidence.items[0].authority, abi_sea::Authority::Inferred);
-    let turn = abi_sea::composition::prepare_turn("Aviva, hello", "scripted", &evidence);
-    assert_eq!(turn.profile, abi_ai::AgentProfile::Aviva);
+    let read = RecallContext {
+        request: &request,
+        authorization: &context,
+        source,
+        facts: &facts,
+        observed_at_ms: 90,
+        expires_at_ms: 200,
+    };
+    assert!(matches!(
+        owned.prepare_turn(&read, &mut audit, "Aviva, hello", "scripted", 5),
+        Err(RecallDenied::Authorization)
+    ));
+    let turn = owned
+        .prepare_turn(&read, &mut audit, " hello\r\n", "scripted", 5)
+        .unwrap();
+    assert!(
+        turn.input == input["query"],
+        "prepared turn differs from the authorized query"
+    );
+    assert_eq!(turn.profile, abi_ai::AgentProfile::Abbey);
     assert!(!turn.request.system().unwrap().contains("promote me"));
     let mut failed_audit = BoundedMemoryAuditSink::new(0, 0);
     assert_eq!(

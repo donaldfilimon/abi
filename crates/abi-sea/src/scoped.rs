@@ -13,6 +13,7 @@
 //! prompt packing. The owner supplies current member status. Excluded records
 //! can still exist in storage.
 
+use crate::composition::{PreparedTurn, normalize_input};
 use crate::evidence::{EvidenceContext, gather_evidence_with_plan_and_eligibility};
 use crate::query_plan::infer;
 use abi_capability::{
@@ -42,6 +43,23 @@ pub struct ReadBinding {
     pub version: String,
     /// Startup compiled package identity.
     pub package_digest: Digest,
+}
+
+/// Borrowed inputs for a single owner-observed read. Constructing this
+/// context grants nothing. Refresh observations for every turn.
+pub struct RecallContext<'a> {
+    /// Canonical memory.read request bound to the normalized query.
+    pub request: &'a Request,
+    /// Trusted grants, platform observations, cancellation and clock.
+    pub authorization: &'a AuthorizationContext<'a>,
+    /// Owner-selected memory.read package.
+    pub source: &'a CompiledSource,
+    /// Validated against the same query as the request.
+    pub facts: &'a SourceFacts<'a>,
+    /// Time of the owner's observation.
+    pub observed_at_ms: u64,
+    /// Exclusive end of its validity.
+    pub expires_at_ms: u64,
 }
 
 /// Owner-attested membership for one durable record identity.
@@ -106,6 +124,34 @@ impl TrustedScopeStore {
     ) -> Self {
         self.membership = membership;
         self
+    }
+
+    /// Bind retrieval, persona routing and prompt composition to the same
+    /// normalized user input, including any explicit persona selector.
+    ///
+    /// A read or audit failure produces no prepared request. Provider
+    /// selection, consent and dispatch remain the caller's responsibility.
+    pub fn prepare_turn(
+        &self,
+        read: &RecallContext<'_>,
+        audit: &mut dyn AuditSink,
+        input: &str,
+        model: &str,
+        limit: usize,
+    ) -> Result<PreparedTurn, RecallDenied> {
+        let query = normalize_input(input);
+        let evidence = self.recall(
+            read.request,
+            read.authorization,
+            read.source,
+            read.facts,
+            read.observed_at_ms,
+            read.expires_at_ms,
+            audit,
+            &query,
+            limit,
+        )?;
+        Ok(crate::composition::prepare_turn(&query, model, &evidence))
     }
 
     /// Authorize and audit before touching data, stats, scoring or prompt packing.
