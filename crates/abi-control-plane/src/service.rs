@@ -112,7 +112,7 @@ fn routes(app: App) -> Router {
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
-            crate::operator_http::count_denied,
+            crate::operator_http::count_refusals,
         ))
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(app)

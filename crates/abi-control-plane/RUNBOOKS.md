@@ -195,6 +195,11 @@ oneshot channel in place of the `SIGINT` handler.
 **Verification signal.** Metrics return `404` when unconfigured and `401` with
 a missing or wrong token. The `200` body holds only fixed keys and integers,
 with no identifiers. A rising `auth_denied_total` means more `401` responses.
+A rising `rate_limited_total` means more `429` responses. Check
+`metrics.jobs.queued` and compare both counts in `relay_resources` with
+their respective limits. Cancellation can free queued ciphertext while its
+job record remains. Completed output may also occupy the transient byte
+budget. Neither response counter survives a service restart.
 
 **Tests.** `healthz_reports_ok_without_content`,
 `operator_metrics_is_absent_when_unconfigured`,
@@ -203,3 +208,14 @@ with no identifiers. A rising `auth_denied_total` means more `401` responses.
 Local content-free alert evaluation and metrics export live in `src/alerts.rs`
 and `src/metrics.rs`; optional `"audit_window_secs"` / CLI `WINDOW_SECS` bound
 the audit counts. Staging runbook execution stays External.
+
+The loopback drill in `src/service/tests/operator/traffic.rs` runs through
+the real job routes and outbound worker client. It checks one unauthorized
+request, a full queue, an accepted duplicate, a refused overflow, a
+cancellation and one synthetic completion. It compares the full metrics
+and alert exports with fixed labels and counts. After orderly shutdown,
+reopening must leave no transient payloads. Interrupted jobs stay unresolved.
+
+```sh
+./tools/cargo.sh test --locked -p abi-control-plane --lib service::tests::operator::traffic::
+```

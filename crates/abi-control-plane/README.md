@@ -77,16 +77,24 @@ separate work.
   token, for example from
   `printf %s "$TOKEN" | shasum -a 256`. Requests without
   `Authorization: Bearer <token>`, or with the wrong token, get `401`. The
-  `200` body holds only fixed keys and integers: accounts, active sessions,
-  active/revoked nodes, pending pairings, relay jobs by state, audit events by
-  kind over the configured audit window, and `auth_denied_total`, a process-local
-  count of `401` responses since start. Job states and audit kinds outside the
-  closed internal lists count as `other`.
+  `200` body holds only fixed keys and integers. The `metrics` object counts
+  accounts, active sessions, active and revoked nodes, pending pairings,
+  relay jobs by state and audit events by kind over the configured window.
+  Unknown states and event kinds count as `other`.
+- `auth_denied_total` counts HTTP 401 responses. `rate_limited_total` counts
+  HTTP 429 responses across the service, including full queues. Both start
+  at zero on startup. A 429 alone does not identify the exhausted resource.
+- `relay_resources` reports retained `job_records` against `job_record_limit`
+  and `ciphertext_bytes` against `ciphertext_limit_bytes`. The latter counts
+  the sealed submissions, frames and results used by the relay's admission
+  check, including encapsulated key bytes. It excludes process overhead and
+  disk usage. Reading the snapshot does not advance relay state.
 - `"audit_window_secs"` (positive integer, default `86400`) sets the audit
   retention window used by the live metrics route. Older audit rows are excluded.
-- `abi-control-plane metrics DATABASE ORIGIN [WINDOW_SECS]` prints the same
-  snapshot offline through `OperatorMetrics::export_json`, without
-  `auth_denied_total`. Omit `WINDOW_SECS` to use one day.
+- `abi-control-plane metrics DATABASE ORIGIN [WINDOW_SECS]` prints only
+  the stored `metrics` object through `OperatorMetrics::export_json`.
+  HTTP counters and `relay_resources` are live-only. Omit `WINDOW_SECS`
+  to use one day.
 
 Local content-free alerting evaluates the same aggregates through
 `evaluate_alerts` / `export_alerts_json` (fixed codes such as

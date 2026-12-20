@@ -15,10 +15,11 @@ use sha2::{Digest as _, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Operator-only state: the token digest (absent disables metrics), audit retention
-/// window, and a process-local count of `401` responses.
+/// window, and process-local counts of refused requests.
 pub(crate) struct Operator {
     pub(crate) digest: Option<[u8; 32]>,
     pub(crate) denied: AtomicU64,
+    pub(crate) rate_limited: AtomicU64,
     pub(crate) audit_window_secs: i64,
 }
 
@@ -27,6 +28,7 @@ impl Default for Operator {
         Self {
             digest: None,
             denied: AtomicU64::new(0),
+            rate_limited: AtomicU64::new(0),
             audit_window_secs: DEFAULT_AUDIT_WINDOW_SECS,
         }
     }
@@ -36,6 +38,18 @@ impl Default for Operator {
 struct Snapshot {
     metrics: OperatorMetrics,
     auth_denied_total: u64,
+    rate_limited_total: u64,
+    relay_resources: RelayResources,
+}
+
+/// Logical payload bytes and metadata rows used by relay admission. These
+/// limits do not describe total process memory or storage on disk.
+#[derive(Serialize)]
+struct RelayResources {
+    job_records: u64,
+    job_record_limit: usize,
+    ciphertext_bytes: usize,
+    ciphertext_limit_bytes: usize,
 }
 
 pub(crate) fn routes() -> Router<App> {
@@ -44,16 +58,19 @@ pub(crate) fn routes() -> Router<App> {
         .route("/v1/operator/metrics", get(metrics))
 }
 
-/// Count every unauthorized response without recording which caller or route it was.
-pub(crate) async fn count_denied(
+/// Count 401 and 429 responses without recording any caller or route.
+pub(crate) async fn count_refusals(
     State(app): State<App>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     let response = next.run(request).await;
-    if response.status() == StatusCode::UNAUTHORIZED {
-        app.operator.denied.fetch_add(1, Ordering::Relaxed);
-    }
+    let counter = match response.status() {
+        StatusCode::UNAUTHORIZED => &app.operator.denied,
+        StatusCode::TOO_MANY_REQUESTS => &app.operator.rate_limited,
+        _ => return response,
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
     response
 }
 
@@ -93,21 +110,28 @@ async fn metrics(State(app): State<App>, headers: HeaderMap) -> Result<Response>
     if !constant_time_eq(&actual, &expected) {
         return Err(Error::Denied);
     }
-    let authority = app.authority.clone();
-    let window = app.operator.audit_window_secs;
-    let metrics = tokio::task::spawn_blocking(move || {
-        authority
-            .lock()
-            .map_err(|_| Error::Unavailable)?
-            .operator_metrics(now()?, window)
+    let snapshot = tokio::task::spawn_blocking(move || -> Result<Snapshot> {
+        // Take the authority before the relay, as in the job routes. Reading
+        // counters must not trigger a cleanup or a job state transition.
+        let authority = app.authority.lock().map_err(|_| Error::Unavailable)?;
+        let metrics = authority.operator_metrics(now()?, app.operator.audit_window_secs)?;
+        let relay = app.relay.lock().map_err(|_| Error::Unavailable)?;
+        let relay_resources = RelayResources {
+            job_records: metrics.jobs.values().sum(),
+            job_record_limit: relay.limits.job_records,
+            ciphertext_bytes: relay.memory_bytes(),
+            ciphertext_limit_bytes: relay.limits.memory_bytes,
+        };
+        Ok(Snapshot {
+            metrics,
+            auth_denied_total: app.operator.denied.load(Ordering::Relaxed),
+            rate_limited_total: app.operator.rate_limited.load(Ordering::Relaxed),
+            relay_resources,
+        })
     })
     .await
     .map_err(|_| Error::Unavailable)??;
-    Ok(Json(Snapshot {
-        metrics,
-        auth_denied_total: app.operator.denied.load(Ordering::Relaxed),
-    })
-    .into_response())
+    Ok(Json(snapshot).into_response())
 }
 
 fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
