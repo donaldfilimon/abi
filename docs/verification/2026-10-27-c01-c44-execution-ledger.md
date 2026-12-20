@@ -220,6 +220,45 @@ graceful shutdown. The signed-in browser test above used the Rust test
 router. A single installed account-to-model journey, signing, notarization,
 other operating systems and staged recovery remain open.
 
+### Restored relay evidence for C37–C39
+
+The [restore drill](../../crates/abi-control-plane/RUNBOOKS.md#3-backup-and-restore)
+exercised the control plane's private SQLite authority. A signed dispatch
+permit existed when the service stopped, with no worker terminal evidence.
+The backup included a separate node revocation and another account's
+deletion. The restored copy retained both decisions. The unaffected node
+still authenticated. The first retry received `unresolved`. The second
+open used a simulated time after the execution deadline and refused another
+submission. Both opens preserved the original delivery commitment, reported
+no result or buffered payload, and produced no new permit or dispatch.
+The entire metrics export matched fixed counter names and values with one
+dispatch, one recovery, one unresolved job and no queue alert.
+
+The absence of terminal evidence leaves the worker outcome unknown. The
+test excludes stale backups, copies held on other hosts and data erasure.
+The archive and installed application checks above retain their original
+source revisions.
+
+The 2026-12-20 UTC repeat of `./tools/check.sh < /dev/null` covered ABI
+`9fc73ec8dab0136e4edd281c19a2447731eaef4f` with `crates` tree
+`edeacdaa0ddb0a511fa4d9052aaaa5c27ef7fcdb`. The seven changed WDBX
+inputs matched the commit `78d85c6be4334a6ea2478fe3b197ab030ad783da`,
+`crates` tree `cc5c9369887b102acd9e2804f719c2ebfb90bc1d` and
+`crates/abi-wdbx` tree `9a2e67e7639b12fe392e349a7e5c944d80136100`.
+The two root Cargo files were unchanged. WDBX added an opt-in read path
+for restored federation peers that requires the current live owner. This
+does not establish erasure or an integrated cross-host restore for ABI.
+
+The repeat passed 1,385 workspace tests, 13 WDBX contract checks and 59
+Metal-feature tests. Four tests were ignored by default. The two-tenant
+WebKit test passed separately. Python ran 206 policy cases with eight skips.
+The same offline advisory snapshot and CUDA limits applied. The benchmark,
+Rust documentation and release build passed. The ABI gate log SHA-256 was
+`64893f6ec7880c30b73c89778423e7c957ba3d657ed5dada06a206b487fe573c`.
+The matching WDBX owner gate passed 1,254 Rust and 96 Python tests. Its
+log SHA-256 was
+`f43473dc214b1ca947bca409ddd73e885cf699609ed500a3d7088247a319fca0`.
+
 ### C42 dependency requirements
 
 The minimum tested sibling for C14 is WDBX
@@ -244,17 +283,19 @@ CI still selects `2969d71a2c3a81a060dcfc6cf53b4617f13c8b94`. Local
 Git objects show **two independent incompatibilities**.
 
 1. That revision does not expose the new retrieval method.
-2. Before the C14 edit, ABI `8a11aa9` already locked the optional
-   `abi-wdbx` dependency `tfhe` at 1.8.2, while the CI sibling manifest
-   requires `=1.8.1`. ABI's unchanged `Cargo.lock` blob is
+2. ABI's original local baseline `ef00265` already locked the optional
+   `abi-wdbx` dependency `tfhe` at 1.8.2. The CI sibling requires
+   `=1.8.1`, while both local WDBX revisions below require `=1.8.2`.
+   ABI `ef00265`, `8a11aa9` and `9fc73ec` all have the same `Cargo.lock` blob
    `c969a19a10e38324c977a196ec445c6304e4fed3`.
 
-| WDBX Git object | CI at `2969d71` | Local at `8e280ff` |
-| --- | --- | --- |
-| `Cargo.toml` | `39ed8381abd035e19da1bb41453ac60c57e811c8` | `6eed063855daf0825c3e4ae5787fb52c188a9980` |
-| `Cargo.lock` | `37e5eb4027f679e9b66c8f37639efa1ec95d08f6` | `b5319d57488255cad824524fbf96a9ac6dccbff2` |
-| `crates/abi-wdbx` | `79720944470c618969300b90f9e2ca7f139f4060` | `9b820d8e9d0ac2be4d412647297eed2e6888ce46` |
-| `crates/abi-wdbx/src/versioned.rs` | `1ad8d5f76d4177f1423a136631266493b2ff878f` | `c1d6cbfbc2a16ce003ba54439d18728f83c54e8c` |
+| WDBX Git object | CI at `2969d71` | First tested API at `8e280ff` | Restore check at `78d85c6` |
+| --- | --- | --- | --- |
+| `Cargo.toml` | `39ed8381abd035e19da1bb41453ac60c57e811c8` | `6eed063855daf0825c3e4ae5787fb52c188a9980` | `6eed063855daf0825c3e4ae5787fb52c188a9980` |
+| `Cargo.lock` | `37e5eb4027f679e9b66c8f37639efa1ec95d08f6` | `b5319d57488255cad824524fbf96a9ac6dccbff2` | `b5319d57488255cad824524fbf96a9ac6dccbff2` |
+| `crates` | `3a98878dbb7780cd5a18aef4886546099dd5c8a2` | `4b4008e034eb962f1ce45d398c78acd3e3561503` | `cc5c9369887b102acd9e2804f719c2ebfb90bc1d` |
+| `crates/abi-wdbx` | `79720944470c618969300b90f9e2ca7f139f4060` | `9b820d8e9d0ac2be4d412647297eed2e6888ce46` | `9a2e67e7639b12fe392e349a7e5c944d80136100` |
+| `crates/abi-wdbx/src/versioned.rs` | `1ad8d5f76d4177f1423a136631266493b2ff878f` | `c1d6cbfbc2a16ce003ba54439d18728f83c54e8c` | `c1d6cbfbc2a16ce003ba54439d18728f83c54e8c` |
 
 The local check used the sibling path dependencies. No old-pin build,
 CI run, pin change or publication was performed. Keep the CI decision
