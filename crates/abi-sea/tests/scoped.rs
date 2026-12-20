@@ -300,3 +300,87 @@ fn out_of_scope_and_revoked_members_never_enter_ranking_or_prompt() {
     drop(owned);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn owner_membership_precedes_the_vector_limit_and_refreshes_after_reopen() {
+    use abi_sea::evidence::MAX_EVIDENCE_LIMIT;
+    let root = std::env::temp_dir().join(format!("sea-owner-scope-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut store = VersionedStore::open(StorePaths::new(&root)).unwrap();
+    let query = "scoped project note";
+    let allowed = common::put_completion(
+        &mut store,
+        "scoped project note earlier",
+        "approved-note",
+        100,
+    );
+    let mut membership =
+        common::MembershipMap::from([(allowed, common::membership("tenant", "member", false))]);
+    for index in 0..=MAX_EVIDENCE_LIMIT {
+        let distractor = common::put_completion(&mut store, query, "outside-scope", 999_999);
+        let owner = if index % 2 == 0 {
+            common::membership("tenant", "withdrawn", true)
+        } else {
+            common::membership("elsewhere", "other", false)
+        };
+        membership.insert(distractor, owner);
+    }
+    let nearest = store
+        .search(&abi_ai::text_embedding(query), MAX_EVIDENCE_LIMIT)
+        .unwrap();
+    assert_eq!(nearest.len(), MAX_EVIDENCE_LIMIT);
+    assert!(nearest.iter().all(|hit| hit.id != allowed));
+    drop(store);
+
+    let sources = SourceRegistry::compile([common::source()]).unwrap();
+    let source = sources.get("memory.read", "1.0.0").unwrap();
+    let principal = Principal::new("reader", PrincipalKind::Service).unwrap();
+    let (request, grant, input) = common::request_for_query(&principal, source, query);
+    let binding = ReadBinding {
+        principal,
+        scope: request.scope.clone(),
+        version: "1.0.0".into(),
+        package_digest: source.package().digest,
+    };
+    let context = AuthorizationContext {
+        now_ms: &FixedClock::new(100),
+        cancellation: &CancellationToken::new(),
+        grants: &[grant],
+        approval: None,
+        used_decision_ids: &BTreeSet::new(),
+        platform: &PlatformFacts::new(BTreeSet::new(), 0, "p", "g", "s"),
+    };
+    let facts = SourceFacts {
+        input: &input,
+        predicates: &BTreeSet::from(["fresh".into(), "scoped".into()]),
+        now_ms: 100,
+        requested_deadline_ms: 100,
+        requested_budgets: &source.source().budgets,
+        adapter: &AdapterBinding {
+            adapter_id: "recording".into(),
+            api_version: "1".into(),
+        },
+        idempotency_key: None,
+        captured_pre_state: None,
+    };
+    let mut audit = BoundedMemoryAuditSink::new(20, 30_000);
+    for revoked in [false, true] {
+        let reopened = VersionedStore::open(StorePaths::new(&root)).unwrap();
+        // Logical exclusion does not erase the stored completion.
+        assert!(reopened.get(&format!("completion:{allowed}")).is_some());
+        membership.get_mut(&allowed).unwrap().revoked = revoked;
+        let scoped = TrustedScopeStore::from_owner_authorized_store(reopened, binding.clone())
+            .with_owner_membership(membership.clone());
+        let evidence = scoped
+            .recall(
+                &request, &context, source, &facts, 90, 200, &mut audit, query, 1,
+            )
+            .unwrap();
+        assert_eq!(evidence.items.len(), usize::from(!revoked));
+        let turn = abi_sea::composition::prepare_turn(query, "scripted", &evidence);
+        let prompt = &turn.request.messages()[0].content;
+        assert_eq!(prompt.contains("approved-note"), !revoked);
+        assert!(!prompt.contains("outside-scope"));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

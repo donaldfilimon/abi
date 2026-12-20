@@ -8,10 +8,10 @@
 //! host-supplied authority facts, then commits required redacted audit before any
 //! store access. No authorization cache is retained.
 //!
-//! When the owner attaches [`RecordMembership`](crate::scoped::RecordMembership) facts, tenant/member scope and
-//! current revocation are enforced again on each search hit before ranking or
-//! prompt packing. That is defense in depth for mixed scratch corpora and
-//! retained revoked history; it is not a WDBX erasure API.
+//! When the owner attaches [`RecordMembership`](crate::scoped::RecordMembership)
+//! facts, tenant, guild and revocation checks precede vector ranking and
+//! prompt packing. The owner supplies current member status. Excluded records
+//! can still exist in storage.
 
 use crate::evidence::{EvidenceContext, gather_evidence_with_plan_and_eligibility};
 use crate::query_plan::infer;
@@ -180,10 +180,18 @@ impl TrustedScopeStore {
         let plan = infer(input);
         let scope = &request.scope;
         let membership = &self.membership;
-        let mut evidence =
-            gather_evidence_with_plan_and_eligibility(&self.store, input, limit, &plan, |id| {
-                record_admitted(membership, id, scope)
-            });
+        let admit = |id| record_admitted(membership, id, scope);
+        let mut evidence = gather_evidence_with_plan_and_eligibility(
+            &self.store,
+            input,
+            limit,
+            &plan,
+            if membership.is_empty() {
+                None
+            } else {
+                Some(&admit)
+            },
+        );
         for item in &mut evidence.items {
             if let Some(provenance) = self.provenance.get(&item.vector_id) {
                 item.provenance = provenance.clone();
@@ -193,15 +201,12 @@ impl TrustedScopeStore {
     }
 }
 
-/// Empty membership keeps the dedicated-store contract; otherwise fail closed.
+/// A nonempty projection admits only records listed by the owner.
 fn record_admitted(
     membership: &std::collections::BTreeMap<abi_wdbx::RecordId, RecordMembership>,
     id: abi_wdbx::RecordId,
     scope: &Scope,
 ) -> bool {
-    if membership.is_empty() {
-        return true;
-    }
     let Some(member) = membership.get(&id) else {
         return false;
     };
