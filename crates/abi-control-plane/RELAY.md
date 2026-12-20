@@ -239,10 +239,16 @@ An existing packet is never resealed. Interrupted work remains partial/unresolve
 rather than calling the provider again. Cancellation observations are committed
 locally before signalling a stop; success replay cannot override cancellation.
 
-Browser **Watch encrypted stream** reports running/recovering, partial/unresolved,
-unavailable output and retention expiry using bounded snapshots. **Download
-encrypted output** saves one bounded encrypted delivery page; repeated clicks
-advance the page cursor. Import each downloaded page locally:
+Browser **Watch encrypted stream** checks one bounded page per poll. When a
+completed job spans multiple pages, Watch follows the deltas until it sees
+the terminal packet. After a relay restart it checks the prefix again from
+the first page. An empty cache can mean the worker still needs to reconnect.
+Watch reports partial or unresolved output and retention expiry separately.
+
+**Download encrypted output** has its own cursor. Watching a job leaves the
+first download on page one. Each click saves one encrypted page and advances
+to the next. After the terminal packet, the next download starts over.
+Import each downloaded page locally.
 
 ```sh
 ./target/debug/examples/relay_job import /tmp/abi-durable-job /path/to/abi-result-JOB_ID.json

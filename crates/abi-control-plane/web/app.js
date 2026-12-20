@@ -112,19 +112,20 @@ function showJob(receipt, frameCount) {
   const watch = document.createElement('button'); watch.className = 'secondary'; watch.textContent = watchedJobs.has(id) ? 'Watching encrypted stream' : 'Watch encrypted stream';
   watch.addEventListener('click', () => {
     if (watchedJobs.has(id)) return;
-    const token = { active: true }; watchedJobs.set(id, token);
+    // Watching must never consume a page the user still needs to download.
+    const token = { active: true, after: 0 }; watchedJobs.set(id, token);
     const poll = async () => {
       if (!token.active) return;
       try {
-        const view = await api(durable ? `/v2/jobs/${encodeURIComponent(id)}/delivery?after=0` : `/v1/jobs/${encodeURIComponent(id)}`);
+        const view = await api(durable ? `/v2/jobs/${encodeURIComponent(id)}/delivery?after=${token.after}` : `/v1/jobs/${encodeURIComponent(id)}`);
         if (!token.active) return;
-        const done = durable
-          ? Date.now() >= view.policy.policy.until_unix_s * 1000 ||
-            (view.manifest?.terminal_digest && view.packets?.some(p => p.kind === 'terminal'))
-          : !['queued', 'offered', 'dispatched', 'cancel_requested'].includes(view.receipt.state);
-        if (done) { token.active = false; watchedJobs.delete(id); }
-        showJob(view.receipt, view.frames?.length || view.packets?.length || 0);
-        if (durable) message(deliveryLabel(view));
+        const status = durable ? watchDelivery(view, token) : {
+          count: view.frames?.length || view.packets?.length || 0,
+          done: !['queued', 'offered', 'dispatched', 'cancel_requested'].includes(view.receipt.state),
+        };
+        if (status.done) { token.active = false; watchedJobs.delete(id); }
+        showJob(view.receipt, status.count);
+        if (durable) message(status.text);
         if (token.active) setTimeout(poll, 1000);
       } catch (error) { if (!token.active) return; token.active = false; watchedJobs.delete(id); message(error.message); }
     }; poll();
@@ -182,11 +183,38 @@ function isDeliveryAck(value) {
     && Number.isInteger(value.ack.contiguous) && value.ack.contiguous >= 0 && value.ack.contiguous <= 16
     && (value.ack.terminal_digest === null || digest(value.ack.terminal_digest));
 }
+function terminalAvailable(page) {
+  return page.manifest?.terminal_digest && page.packets?.some(p => p.kind === 'terminal');
+}
+function watchDelivery(page, token) {
+  const count = token.after + page.packets.length;
+  const text = deliveryLabel(page);
+  if (Date.now() >= page.policy.policy.until_unix_s * 1000 || ['cancelled', 'expired'].includes(page.receipt.state)) {
+    return { count, text, done: true };
+  }
+  if (page.cancelled || page.receipt.state !== 'completed') return { count, text };
+  // A restarted relay has a new transient cache. Recheck the prefix before
+  // counting packets from the new process, even if it has the terminal.
+  if (token.after && token.epoch !== page.epoch) {
+    token.after = 0;
+    return { count: 0, text: 'Relay restarted. Checking encrypted output from the first page.' };
+  }
+  if (!page.packets.length || !page.manifest?.terminal_digest) return { count, text };
+  if (terminalAvailable(page)) return { count, text, done: true };
+  // A page can fill the byte budget before the terminal fits. Advance by
+  // exactly its deltas, at most once per poll, including the final cursor 16.
+  if (page.next !== count || page.next > 16) {
+    return { count, text: 'Unexpected delivery cursor. Check the original job on your node.', done: true };
+  }
+  token.after = page.next;
+  token.epoch = page.epoch;
+  return { count, text: 'This job completed. Checking the next encrypted page.' };
+}
 function deliveryLabel(page) {
   if (Date.now() >= page.policy.policy.until_unix_s * 1000) return 'Delivery retention expired.';
   if (page.cancelled) return receiptMessage(page.receipt) + ' Only the verified saved prefix can be imported.';
   if (page.receipt.state === 'unresolved') return page.packets?.length ? 'Partial output; execution remains unresolved.' : 'Worker output unavailable. ' + receiptMessage(page.receipt);
-  if (page.receipt.state === 'completed') return page.packets?.some(p => p.kind === 'terminal') ? 'Encrypted completion available. Import locally, then upload its receipt acknowledgement.' : 'This job completed. Recovering encrypted output requires your worker to reconnect.';
+  if (page.receipt.state === 'completed') return terminalAvailable(page) ? 'Encrypted completion available. Import locally, then upload its receipt acknowledgement.' : 'This job completed. Recovering encrypted output requires your worker to reconnect.';
   return receiptMessage(page.receipt);
 }
 element('ack-job').addEventListener('submit', event => { event.preventDefault(); run(async current => {

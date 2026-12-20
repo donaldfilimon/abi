@@ -89,6 +89,101 @@ test('retrying a durable upload keeps the next page, including the last legal de
   assert.match(b.element('message').textContent, /Recovering/);
 });
 
+async function watchDurable(reply) {
+  const file = submission();
+  const receipt = { binding: file.submission.binding, state: 'completed' };
+  const timers = [], cursors = [];
+  const b = await upload(file, browser(url => {
+    if (url === '/v2/jobs') return receipt;
+    const after = Number(url.split('?after=')[1]);
+    cursors.push(after);
+    return {
+      receipt, epoch: 'original', manifest: { terminal_digest: 'a'.repeat(43) },
+      policy: { policy: { until_unix_s: 99999999999 } },
+      ...reply(after, cursors.length),
+    };
+  }));
+  b.context.setTimeout = fn => timers.push(fn);
+  const row = b.element('job-' + receipt.binding.job_id);
+  row.children[2].click();
+  await tick();
+  return {
+    b, row, cursors, timers, message: b.element('message'),
+    async poll() { assert.equal(timers.length, 1); timers.shift()(); await tick(); },
+  };
+}
+
+test('watch reaches a terminal-only page without moving the manual download cursor', async () => {
+  const w = await watchDurable(after => after === 0
+    ? { packets: [{ kind: 'delta' }, { kind: 'delta' }], next: 2 }
+    : { packets: [{ kind: 'terminal' }], next: 2 });
+  const firstMessage = w.message.textContent;
+  await w.poll();
+  assert.deepEqual(w.cursors, [0, 2]);
+  assert.doesNotMatch(firstMessage, /reconnect|available/);
+  assert.match(w.message.textContent, /Encrypted completion available/);
+  assert.match(w.row.children[0].textContent, /3 encrypted frames/);
+  assert.equal(w.timers.length, 0);
+  w.row.children[1].click();
+  await tick();
+  assert.deepEqual(w.cursors, [0, 2, 0]);
+  assert.match(w.message.textContent, /page downloaded/);
+  w.timers.shift()(); // release the download URL
+});
+
+test('watch restarts at zero across relay epochs and waits for an empty cache to refill', async () => {
+  const prefix = { packets: Array(16).fill({ kind: 'delta' }), next: 16 };
+  const last = { packets: [{ kind: 'terminal' }], next: 16 };
+  const pages = [prefix, last, { packets: [], next: 0 }, prefix, last];
+  const w = await watchDurable((_, n) => ({ epoch: n === 1 ? 'old' : 'new', ...pages.shift() }));
+  await w.poll();
+  assert.doesNotMatch(w.message.textContent, /available/);
+  await w.poll();
+  assert.match(w.message.textContent, /worker to reconnect/);
+  await w.poll();
+  await w.poll();
+  assert.deepEqual(w.cursors, [0, 16, 0, 0, 16]);
+  assert.match(w.message.textContent, /Encrypted completion available/);
+  assert.equal(w.timers.length, 0);
+});
+
+test('watch stops at cancellation, expiry or a non-progressing or out-of-range cursor', async () => {
+  const binding = submission().submission.binding;
+  for (const [change, message] of [
+    [{ receipt: { binding, state: 'cancelled' }, cancelled: true }, /cancelled/],
+    [{ policy: { policy: { until_unix_s: 0 } } }, /expired/],
+    [{ next: 0 }, /cursor/],
+    [{ packets: Array(17).fill({ kind: 'delta' }), next: 17 }, /cursor/],
+  ]) {
+    const w = await watchDurable(() => ({ packets: [{ kind: 'delta' }], next: 1, ...change }));
+    assert.match(w.message.textContent, message);
+    assert.equal(w.timers.length, 0);
+    assert.equal(w.row.children[2].textContent, 'Watch encrypted stream');
+  }
+});
+
+test('signing out discards a pending terminal page', async () => {
+  const w = await watchDurable(() => ({ packets: [{ kind: 'delta' }], next: 1 }));
+  let release;
+  w.b.context.fetch = url => {
+    if (url === '/v1/logout') return { ok: true, status: 204 };
+    assert.match(url, /delivery\?after=1$/);
+    return new Promise(resolve => { release = resolve; });
+  };
+  await w.poll();
+  w.b.element('logout').click();
+  await tick();
+  release({ ok: true, json: async () => ({
+    receipt: { binding: submission().submission.binding, state: 'completed' },
+    policy: { policy: { until_unix_s: 99999999999 } },
+    epoch: 'original', manifest: { terminal_digest: 'a'.repeat(43) },
+    packets: [{ kind: 'terminal' }], next: 1,
+  }) });
+  await tick();
+  assert.match(w.message.textContent, /^Sign in/);
+  assert.equal(w.timers.length, 0);
+});
+
 test('an earlier watch cannot restore a job after the cancellation receipt', async () => {
   const file = submission();
   const binding = file.submission.binding;
