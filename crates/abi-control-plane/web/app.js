@@ -4,12 +4,31 @@ function message(text) { element('message').textContent = text; }
 function csrf() { const values = document.cookie.split(';').map(s => s.trim()); const value = values.find(s => s.startsWith('__Host-abi_csrf=') || s.startsWith('abi_csrf=')); return value ? value.slice(value.indexOf('=') + 1) : ''; }
 async function api(path, method = 'GET', body) {
   const response = await fetch(path, { method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() }, body: body ? JSON.stringify(body) : undefined });
+  if (response.status === 429 && method === 'POST' && (path === '/v1/jobs' || path === '/v2/jobs')) {
+    throw new Error('Your workspace queue is full. Cancel a queued job or wait for one to finish.');
+  }
   if (!response.ok) throw new Error(response.status === 401 ? 'Your session expired or this action was refused. Sign in again.' : 'Request refused. Check the code, expiry, and node status.');
   return response.status === 204 ? null : response.json();
 }
+let activeAccount;
+function clearAccount() {
+  stopWatching();
+  activeAccount = undefined;
+  element('signed-out').hidden = false;
+  element('account').hidden = true;
+  element('preview').hidden = true;
+  for (const id of ['tenant', 'preview']) element(id).textContent = '';
+  for (const id of ['nodes', 'jobs']) element(id).replaceChildren();
+  for (const id of ['code', 'job-file', 'ack-file']) element(id).value = '';
+  message('Sign in to manage your private nodes.');
+}
 async function refresh() {
+  const generation = watchGeneration;
   try {
     const view = await api('/v1/account');
+    if (generation !== watchGeneration) return;
+    if (activeAccount && (activeAccount.account_id !== view.account.account_id || activeAccount.tenant_id !== view.account.tenant_id)) clearAccount();
+    activeAccount = view.account;
     element('signed-out').hidden = true; element('account').hidden = false;
     element('tenant').textContent = `Account ${view.account.account_id} · Workspace ${view.account.tenant_id}`;
     element('nodes').replaceChildren(); element('empty').hidden = view.nodes.length > 0;
@@ -17,26 +36,31 @@ async function refresh() {
       const item = document.createElement('li'); const text = document.createElement('p');
       text.textContent = `${node.node_id} — ${node.revoked ? 'Revoked' : Date.now() >= node.expires_at * 1000 ? 'Credential expired' : 'Enrolled'} · ${node.capabilities.join(', ')}`;
       item.append(text);
-      if (!node.revoked) { const button = document.createElement('button'); button.className = 'secondary'; button.textContent = 'Revoke'; button.addEventListener('click', () => run(async () => { await api(`/v1/nodes/${encodeURIComponent(node.node_id)}/revoke`, 'POST'); await refresh(); })); item.append(button); }
+      if (!node.revoked) { const button = document.createElement('button'); button.className = 'secondary'; button.textContent = 'Revoke'; button.addEventListener('click', () => run(async current => { await api(`/v1/nodes/${encodeURIComponent(node.node_id)}/revoke`, 'POST'); if (current()) await refresh(); })); item.append(button); }
       element('nodes').append(item);
     }
     message('Account connected. Enrollment status does not imply a worker is online.');
-  } catch { element('signed-out').hidden = false; element('account').hidden = true; element('jobs').replaceChildren(); stopWatching(); message('Sign in to manage your private nodes.'); }
+  } catch { if (generation === watchGeneration) clearAccount(); }
 }
-async function run(action) { try { await action(); } catch (error) { message(error.message); } }
-element('pair').addEventListener('submit', event => { event.preventDefault(); run(async () => {
+async function run(action) {
+  const generation = watchGeneration;
+  try { await action(() => generation === watchGeneration); }
+  catch (error) { if (generation === watchGeneration) message(error.message); }
+}
+element('pair').addEventListener('submit', event => { event.preventDefault(); run(async current => {
   const preview = await api('/v1/enrollments/claim', 'POST', { user_code: element('code').value.trim() });
+  if (!current()) return;
   element('code').value = ''; element('preview').hidden = false; element('preview').textContent = JSON.stringify(preview, null, 2);
   message('Code consumed. Check this exact account, workspace, public key, and capabilities on your node before approving locally.');
 }); });
 element('refresh').addEventListener('click', () => run(refresh));
-element('logout').addEventListener('click', () => run(async () => { await api('/v1/logout', 'POST'); await refresh(); }));
-element('delete').addEventListener('click', () => run(async () => { if (window.confirm('Delete your account and revoke every enrolled node?')) { await api('/v1/account', 'DELETE'); element('preview').hidden = true; await refresh(); } }));
-refresh();
+element('logout').addEventListener('click', () => run(async current => { await api('/v1/logout', 'POST'); if (current()) clearAccount(); }));
+element('delete').addEventListener('click', () => run(async current => { if (window.confirm('Delete your account and revoke every enrolled node?')) { await api('/v1/account', 'DELETE'); if (current()) clearAccount(); } }));
 
 const watchedJobs = new Map();
 const durableJobs = new Map();
 let watchGeneration = 0;
+refresh();
 function stopWatching() { watchGeneration += 1; for (const token of watchedJobs.values()) token.active = false; watchedJobs.clear(); durableJobs.clear(); }
 function showJob(receipt, frameCount = 0) {
   const id = receipt.binding.job_id;
@@ -45,9 +69,8 @@ function showJob(receipt, frameCount = 0) {
   if (!item) { item = document.createElement('li'); item.id = `job-${id}`; element('jobs').prepend(item); }
   item.replaceChildren(); const label = document.createElement('p'); label.textContent = `${id} · ${receipt.state} · ${frameCount} encrypted frames`; item.append(label);
   const refresh = document.createElement('button'); refresh.className = 'secondary'; refresh.textContent = 'Download encrypted output';
-  refresh.addEventListener('click', () => run(async () => {
-    const generation = watchGeneration;
-    const view = await api(durable ? `/v2/jobs/${encodeURIComponent(id)}/delivery?after=${durable.after}` : `/v1/jobs/${encodeURIComponent(id)}`); if (generation !== watchGeneration) return; showJob(view.receipt, view.frames?.length || view.packets?.length || 0);
+  refresh.addEventListener('click', () => run(async current => {
+    const view = await api(durable ? `/v2/jobs/${encodeURIComponent(id)}/delivery?after=${durable.after}` : `/v1/jobs/${encodeURIComponent(id)}`); if (!current()) return; showJob(view.receipt, view.frames?.length || view.packets?.length || 0);
     if (durable) { message(deliveryLabel(view)); durable.after = view.next < 16 ? view.next : 0; }
     if (view.result || view.frames?.length || view.packets?.length) {
       const url = URL.createObjectURL(new Blob([JSON.stringify(view)], { type: 'application/json' }));
@@ -60,6 +83,7 @@ function showJob(receipt, frameCount = 0) {
     if (watchedJobs.has(id)) return;
     const token = { active: true }; watchedJobs.set(id, token);
     const poll = async () => {
+      if (!token.active) return;
       try {
         const view = await api(durable ? `/v2/jobs/${encodeURIComponent(id)}/delivery?after=0` : `/v1/jobs/${encodeURIComponent(id)}`);
         if (!token.active) return;
@@ -67,23 +91,27 @@ function showJob(receipt, frameCount = 0) {
         if (durable) message(deliveryLabel(view));
         if ((!durable && !['queued', 'offered', 'dispatched', 'cancel_requested'].includes(view.receipt.state)) || (durable && (Date.now() >= view.policy.policy.until_unix_s * 1000 || view.manifest?.terminal_digest && view.packets?.some(p => p.kind === 'terminal')))) { token.active = false; watchedJobs.delete(id); return; }
         setTimeout(poll, 1000);
-      } catch (error) { token.active = false; watchedJobs.delete(id); message(error.message); }
+      } catch (error) { if (!token.active) return; token.active = false; watchedJobs.delete(id); message(error.message); }
     }; poll();
   }); item.append(watch);
   if (receipt.state === 'queued' || receipt.state === 'offered' || receipt.state === 'dispatched') {
     const cancel = document.createElement('button'); cancel.className = 'secondary'; cancel.textContent = 'Cancel';
-    cancel.addEventListener('click', () => run(async () => { showJob(await api(`/v1/jobs/${encodeURIComponent(id)}/cancel`, 'POST')); message('Cancellation requested. Running work is cancelled only after the worker confirms it stopped.'); })); item.append(cancel);
+    cancel.addEventListener('click', () => run(async current => {
+      const receipt = await api(`/v1/jobs/${encodeURIComponent(id)}/cancel`, 'POST');
+      if (!current()) return;
+      showJob(receipt);
+      message('Cancellation requested. Running work is cancelled only after the worker confirms it stopped.');
+    })); item.append(cancel);
   }
 }
-element('submit-job').addEventListener('submit', event => { event.preventDefault(); run(async () => {
-  const generation = watchGeneration;
+element('submit-job').addEventListener('submit', event => { event.preventDefault(); run(async current => {
   const file = element('job-file').files[0]; if (!file || file.size > 384 * 1024) throw new Error('Choose a bounded encrypted submission JSON file.');
   const submission = JSON.parse(await file.text());
-  if (generation !== watchGeneration) return;
+  if (!current()) return;
   const durable = isDurableSubmission(submission);
   if (!durable && !isSealedSubmission(submission)) throw new Error('Choose a sealed job from the local client. Plaintext or unexpected fields will not be uploaded.');
   const receipt = await api(durable ? '/v2/jobs' : '/v1/jobs', 'POST', submission);
-  if (generation !== watchGeneration) return;
+  if (!current()) return;
   if (durable) durableJobs.set(receipt.binding.job_id, { after: 0 });
   showJob(receipt); element('job-file').value = ''; message('Encrypted job queued on your enrolled node.');
 }); });
@@ -125,9 +153,11 @@ function deliveryLabel(page) {
   if (page.receipt.state === 'completed') return page.packets?.some(p => p.kind === 'terminal') ? 'Encrypted completion available. Import locally, then upload its receipt acknowledgement.' : 'Recovering encrypted completion from your worker.';
   return 'Worker running or recovering delivery. Encrypted output is verified by your local client.';
 }
-element('ack-job').addEventListener('submit', event => { event.preventDefault(); run(async () => {
+element('ack-job').addEventListener('submit', event => { event.preventDefault(); run(async current => {
   const file = element('ack-file').files[0]; if (!file || file.size > 4096) throw new Error('Choose a bounded local receipt acknowledgement.');
   const value = JSON.parse(await file.text()); if (!isDeliveryAck(value)) throw new Error('Choose an acknowledgement exported by your local verified client.');
+  if (!current()) return;
   await api(`/v2/jobs/${encodeURIComponent(value.job_id)}/delivery/ack`, 'POST', value.ack);
+  if (!current()) return;
   element('ack-file').value = ''; message('Owning client receipt acknowledged. Worker ciphertext remains retained until its immutable delivery deadline.');
 }); });

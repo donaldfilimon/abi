@@ -2,6 +2,19 @@
 
 ## Approved complete-ABI execution (2026-10-23)
 
+- [x] (2026-12-20 UTC, C14 local) Apply the owner's tenant, guild and
+  revocation projection before vector ranking via WDBX `search_eligible`.
+  The scoped regression recovered one allowed note behind 101 closer
+  excluded records. Reopening with its membership revoked kept that note
+  out of the prompt. Physical erasure remains a separate requirement.
+  WDBX `8e280ff` provides the API. CI's `2969d71` lacks it. See C42.
+- [x] (2026-12-20 UTC, C19–C22 local) Exercise two private workspaces in
+  independent WebKit sessions against the real loopback router. Test pairing,
+  cancellation, quota recovery, operator refusal, sign-out, account recovery
+  and deletion. Clear retired forms and ignore delayed responses after
+  sign-out. The issuer and nodes are test fixtures. Live identity, public
+  operator service and separate-host execution remain open.
+
 - [x] (2026-12-20 UTC, C12 local) Verify explicit opt-in on all three
   connector clients. Publish one CLI answer only after a complete, nonempty
   provider response. Keep offline fallback before dispatch. A failed or

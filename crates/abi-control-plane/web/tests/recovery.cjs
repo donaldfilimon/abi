@@ -14,7 +14,12 @@ function submission() {
   const id = 'a1b2c3d4-1234-4321-8765-a1b2c3d4e5f6';
   return { submission: { binding: { protocol: 'abi.relay-job.v1', audience: 'http://127.0.0.1:3000', job_id: id, account_id: id, tenant_id: id, node_id: id, capability: 'model.infer', expires_at: 200, submitted_at: 100, max_result_bytes: 65536, reply_key: Array(32).fill(1) }, payload: { encapsulated_key: Array(32).fill(2), ciphertext: Array(32).fill(3) } }, delivery: { until_unix_s: 86500, binding_digest: 'a'.repeat(43), submission_digest: 'b'.repeat(43) } };
 }
-async function upload(value) { const b = browser(); b.element('job-file').files = [{ size: 1024, text: async () => JSON.stringify(value) }]; b.handlers.get('submit-job:submit')({ preventDefault() {} }); await new Promise(setImmediate); return b; }
+async function upload(value) {
+  const b = browser(); await new Promise(setImmediate);
+  b.element('job-file').files = [{ size: 1024, text: async () => JSON.stringify(value) }];
+  b.handlers.get('submit-job:submit')({ preventDefault() {} });
+  await new Promise(setImmediate); return b;
+}
 test('durable wrapper uses v2 and excludes private keys and plaintext', async () => {
   assert.equal((await upload(submission())).posts[0].url, '/v2/jobs');
   for (const mutate of [v => v.reply_key_seed = [1], v => v.delivery.prompt = 'private', v => v.submission.payload.prompt = 'private', v => v.delivery.until_unix_s = 9999999]) { const v = submission(); mutate(v); assert.equal((await upload(v)).posts.length, 0); }
