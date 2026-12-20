@@ -43,14 +43,20 @@ this acceptance smoke because they must not learn.
   `--learn` is not a live API call; no credentials are needed.
 - Every metadata field rides that one first line, including
   `learn=true evidence_count=N adapted=B self_learn_cycle=... recall_ready=...`.
-  `self_learn_cycle` reports what actually happened
-  (`persistence+adaptation+recall` only when the learning write committed,
-  `adaptation-only` when it was skipped or disabled, `adaptation-only+write-unknown`
-  when the outcome is unknown) — never a completed cycle that the adjacent
-  `persisted=` and `wdbx_status=` fields contradict. Do not move the learn
-  fields onto their own line: the smoke reads only the first line, which is
-  the boundary that stops markers repeated in generated response text from
-  satisfying a persistence check.
+  An audit veto reports `self_learn_cycle=audit-rejected`, `adapted=false`
+  and `persisted=false`. Otherwise, the cycle label reflects the completion
+  write and whether SEA saved a separate router update.
+
+  | Completion write | `adapted=false` | `adapted=true` |
+  | --- | --- | --- |
+  | Committed | `persistence+recall` | `persistence+adaptation+recall` |
+  | Disabled | `persistence-disabled` | `adaptation-only` |
+  | Outcome unknown | `write-unknown` | `adaptation+write-unknown` |
+
+  For an unknown write outcome, `persisted=false` means the save is
+  unconfirmed. Check `wdbx_status` for details. Keep the learn fields on
+  the first line. The smoke reads only that line so markers repeated in
+  generated response text cannot satisfy a persistence check.
 - First build may compile the workspace; later `./tools/cargo.sh build -p abi-cli` runs
   are incremental.
 - `--learn` is local persona-template learning, not live-provider or bridge
