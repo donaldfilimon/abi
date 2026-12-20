@@ -101,32 +101,29 @@ impl LocalNode {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires a local Bun installation with macOS WebView support"]
-async fn two_tenants_in_real_webviews() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let f = fixture_with_origin(origin.clone()).await;
-    let router = f.app.clone();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+pub(super) fn private_profile() -> tempfile::TempDir {
     let profile = tempfile::tempdir().unwrap();
     std::fs::set_permissions(profile.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut nodes = {
-        let mut owner = f.authority.lock().unwrap();
-        vec![
-            LocalNode::start("alice", 101, &mut owner, profile.path()),
-            LocalNode::start("bob", 102, &mut owner, profile.path()),
-        ]
-    };
+    profile
+}
+
+pub(super) async fn run_webview(
+    script: &str,
+    profile: &Path,
+    origin: &str,
+    args: &[&Path],
+    mut poll: impl FnMut(),
+) {
     let mut browser = Command::new("bun")
-        .args(["--no-env-file", "web/tests/lifecycle.mjs", "--profile"])
-        .arg(profile.path())
+        .args(["--no-env-file", script, "--profile"])
+        .arg(profile)
         .arg(origin)
+        .args(args)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
-        .env("HOME", profile.path())
-        .env("CFFIXED_USER_HOME", profile.path())
-        .env("TMPDIR", profile.path())
+        .env("HOME", profile)
+        .env("CFFIXED_USER_HOME", profile)
+        .env("TMPDIR", profile)
         .spawn()
         .unwrap();
     let until = Instant::now() + Duration::from_secs(90);
@@ -140,12 +137,40 @@ async fn two_tenants_in_real_webviews() {
             let _ = browser.wait();
             panic!("WebView lifecycle timed out");
         }
-        if !nodes.is_empty() {
-            let mut owner = f.authority.lock().unwrap();
-            nodes.retain(|node| !node.confirm_if_claimed(&mut owner, profile.path()));
-        }
+        poll();
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a local Bun installation with macOS WebView support"]
+async fn two_tenants_in_real_webviews() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let f = fixture_with_origin(origin.clone()).await;
+    let router = f.app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let profile = private_profile();
+    let mut nodes = {
+        let mut owner = f.authority.lock().unwrap();
+        vec![
+            LocalNode::start("alice", 101, &mut owner, profile.path()),
+            LocalNode::start("bob", 102, &mut owner, profile.path()),
+        ]
+    };
+    run_webview(
+        "web/tests/lifecycle.mjs",
+        profile.path(),
+        &origin,
+        &[],
+        || {
+            if !nodes.is_empty() {
+                let mut owner = f.authority.lock().unwrap();
+                nodes.retain(|node| !node.confirm_if_claimed(&mut owner, profile.path()));
+            }
+        },
+    )
+    .await;
     assert!(nodes.is_empty());
     assert_eq!(
         f.authority

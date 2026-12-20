@@ -70,11 +70,14 @@ download path. Library `RelayRuntime` accepts a startup-bound `ModelProvider`
 and checks its requested revision. Native provider cancellation is cooperative;
 this is not an OS sandbox for untrusted providers.
 
-Prepare a request locally, keeping the response key on the submitting client:
+The example worker requires the v2 delivery policy. This opts the job into
+24 hours of private ciphertext retention. Review the [retention and delivery
+limits](#durable-delivery-and-reconnect) before submitting. To exercise that
+path, keep the response key on the submitting client and run:
 
 ```sh
 printf 'private relay probe\n' > /tmp/abi-relay-prompt.txt
-./target/debug/examples/relay_job prepare /tmp/abi-enrolled-node /tmp/abi-relay-prompt.txt /tmp/abi-private-job local-echo-v1
+./target/debug/examples/relay_job prepare-durable /tmp/abi-enrolled-node /tmp/abi-relay-prompt.txt /tmp/abi-durable-job local-echo-v1
 ```
 
 The job directory must be new. Only `node-certificate.json` and
@@ -85,19 +88,31 @@ keep them in an owner-private directory, and retain the authority-key pin.
 
 In the owning account's browser, choose the generated `submission.json` under
 **Encrypted jobs**, then submit it. The browser sends sealed bytes, never the
-prompt. Check job status; when complete, download the encrypted result. Open
-that downloaded file locally with the matching private reply key:
+prompt. Select **Watch encrypted stream**. When the completion is available,
+use **Download encrypted output**. Import each page locally and open the
+verified result:
 
 ```sh
-./target/debug/examples/relay_job open /tmp/abi-private-job /path/to/abi-result-JOB_ID.json
+./target/debug/examples/relay_job import /tmp/abi-durable-job /path/to/abi-result-JOB_ID.json
+./target/debug/examples/relay_job open-durable /tmp/abi-durable-job
 ```
 
-This verifies the exact job binding, decrypts locally and checks the worker
-result digest before displaying output. The browser never receives the private
-reply key. Prepared jobs expire after at most two minutes (or earlier credential
-expiry), so upload promptly. Encrypted results are transient and must be fetched
-before the job deadline or a service restart. Keep clocks synchronized; time
-checks fail closed.
+Upload `delivery-ack.json` from the private job directory under **Local
+verified receipt acknowledgement**. Keep the same directory for recovery.
+For an existing request, reopen its verified result or import its remaining
+pages. A new job ID for an identical request can conflict with the worker's
+recorded identity. The durable client refuses that conflict before creating
+an outbox row. A central dispatch without a worker result remains uncertain.
+Preserve both journals if startup reports an existing conflict. This check
+does not repair or remove historical entries. Upload promptly because execution expires within two
+minutes or earlier credential expiry. Keep clocks synchronized.
+
+**Legacy v1 clients.** The `prepare` and `open` commands use transient v1
+delivery with the library's `run_once` and `run_streaming_once` paths.
+The example worker refuses such an offer before execution. Check its status
+and cancel an outstanding offer in the browser. Keep the worker journals.
+Restart without initialization. A v1 request never gains v2 retention
+automatically.
 
 ## Admission and execution boundaries
 

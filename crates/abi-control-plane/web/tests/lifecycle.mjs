@@ -55,14 +55,14 @@ async function pair(view, name) {
   stage = 'load test jobs';
   return Bun.file(jobs).json();
 }
-async function upload(view, job) {
+async function upload(view, job, file = '#job-file', form = '#submit-job') {
   // The encrypted file comes from the test node, never a live file picker.
   await view.evaluate(`(() => {
     const files = new DataTransfer();
     files.items.add(new File([${JSON.stringify(JSON.stringify(job))}], 'job.json', { type: 'application/json' }));
-    document.querySelector('#job-file').files = files.files;
+    document.querySelector(${JSON.stringify(file)}).files = files.files;
   })()`);
-  await click(view, '#submit-job button');
+  await click(view, form + ' button');
 }
 async function add(view, job) {
   await upload(view, job);
@@ -150,10 +150,14 @@ async function run() {
   check(await bob.evaluate('document.querySelector("#tenant").textContent') === second);
   console.log('WebKit passed two accounts, node approval, queue isolation, operator refusal, cancellation, revoke, sign-out, recovery and deletion.');
 }
-try {
-  await run();
-} catch (err) {
-  // Never print a browser URL, pairing code, file contents or response.
-  console.error('WebKit lifecycle failed during ' + stage, err?.name, err?.line);
-  process.exitCode = 1;
+export { click, signIn, until, upload, wait };
+
+if (import.meta.main) {
+  try {
+    await run();
+  } catch (err) {
+    // Never print a browser URL, pairing code, file contents or response.
+    console.error('WebKit lifecycle failed during ' + stage, err?.name, err?.line);
+    process.exitCode = 1;
+  }
 }

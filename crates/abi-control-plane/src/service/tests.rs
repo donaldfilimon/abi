@@ -39,7 +39,7 @@ async fn fixture() -> Fixture {
 async fn fixture_with_origin(origin: String) -> Fixture {
     fixture_with_operator(origin, None).await
 }
-async fn fixture_with_operator(origin: String, operator: Option<[u8; 32]>) -> Fixture {
+async fn fixture_issuer(origin: String) -> (OidcConfig, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = Issuer {
         redirect_origin: origin.clone(),
@@ -63,6 +63,10 @@ async fn fixture_with_operator(origin: String, operator: Option<[u8; 32]>) -> Fi
         origin,
         loopback_development: true,
     };
+    (config, task)
+}
+async fn fixture_with_operator(origin: String, operator: Option<[u8; 32]>) -> Fixture {
+    let (config, task) = fixture_issuer(origin).await;
     let oidc = Oidc::discover(config).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(
@@ -651,6 +655,8 @@ mod relay;
 mod a6_queue_http;
 #[cfg(target_os = "macos")]
 mod browser_ui;
+#[cfg(target_os = "macos")]
+mod installed_ui;
 
 mod streaming;
 

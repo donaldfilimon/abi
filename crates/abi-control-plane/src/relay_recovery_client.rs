@@ -194,6 +194,12 @@ impl RelayClient {
             return (runtime, Ok(reply.receipt));
         };
         let id = dispatch.submission.binding.job_id.clone();
+        // A new ID can conflict with a canonical request in worker history.
+        // Reject it before persisting a row that startup could never reconcile.
+        // The execution path still checks the recorded identity and permit.
+        if let Err(error) = runtime.runtime.recorded_dispatch(&dispatch) {
+            return (runtime, Err(error));
+        }
         if let Err(e) = runtime.outbox.prepare(&dispatch, &policy) {
             return (runtime, Err(e));
         }

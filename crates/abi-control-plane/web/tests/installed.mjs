@@ -1,0 +1,242 @@
+// Manual macOS check launched by the Rust test issuer. Only the authority
+// comes from the installed archive. All user-node clients are local examples.
+import { isDeepStrictEqual } from 'node:util';
+import { join } from 'node:path';
+import { click, signIn, until, upload, wait } from './lifecycle.mjs';
+
+const [flag, profile, origin, authority, clients] = Bun.argv.slice(2);
+if (flag !== '--profile' || !profile || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) {
+  throw new Error('Use the local installed authority test.');
+}
+const node = join(profile, 'accepted');
+const client = name => join(clients, name);
+const prompt = 'Synthetic transport check';
+const children = new Set();
+let stage = 'initialize private authority';
+function check(value) {
+  if (!value) throw new Error(stage);
+}
+function run(...cmd) {
+  const result = Bun.spawnSync({ cmd, timeout: 10000, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  check(result.exitCode === 0);
+  return result.stdout.toString();
+}
+function start(...cmd) {
+  const child = Bun.spawn({ cmd, timeout: 60000, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+  children.add(child);
+  return child;
+}
+async function stop(child) {
+  const expiry = setTimeout(() => child.kill(), 5000);
+  child.kill('SIGINT');
+  const status = await child.exited;
+  clearTimeout(expiry);
+  check(status === 0);
+  children.delete(child);
+}
+async function serve() {
+  const server = start(authority, 'serve', join(profile, 'config.json'));
+  const first = await server.stdout.getReader().read();
+  check(new TextDecoder().decode(first.value).trim() ===
+    'ABI account authority listening on ' + new URL(origin).host);
+  return server;
+}
+
+async function pair(view, identity, approve) {
+  stage = approve ? 'confirm exact enrollment' : 'decline enrollment';
+  const directory = approve ? node : join(profile, 'declined');
+  const enrollment = start(client('enroll'), origin, directory);
+  let output = '';
+  let submitted = false;
+  let confirmed = false;
+  for await (const chunk of enrollment.stdout) {
+    output += new TextDecoder().decode(chunk);
+    const match = output.match(/pair with code:\n([^\n]+)\nLocal public key: (\[[^\n]+\])\n/);
+    if (match && !submitted) {
+      await click(view, '#code');
+      await view.evaluate(`void (document.querySelector('#code').value = ${JSON.stringify(match[1])})`);
+      await click(view, '#pair button');
+      submitted = true;
+    }
+    if (submitted && !confirmed && output.includes('anything else to refuse:')) {
+      const preview = output.split('Exact local approval preview:\n')[1].split('\nType the account ID')[0];
+      const claim = JSON.parse(preview);
+      await wait(view, `document.querySelector('#preview').textContent.includes("${claim.enrollment_id}")`);
+      const shown = JSON.parse(await view.evaluate('document.querySelector("#preview").textContent'));
+      check(isDeepStrictEqual(shown, claim) && isDeepStrictEqual(claim.public_key, JSON.parse(match[2])));
+      check(identity === `Account ${claim.account_id} · Workspace ${claim.tenant_id}`);
+      check(isDeepStrictEqual(claim.capabilities, ['model.infer']));
+      enrollment.stdin.write((approve ? claim.account_id : 'decline') + '\n');
+      await enrollment.stdin.end();
+      confirmed = true;
+    }
+  }
+  const status = await enrollment.exited;
+  children.delete(enrollment);
+  check(confirmed && status === (approve ? 0 : 1));
+  check(await Bun.file(join(directory, 'node-certificate.json')).exists() === approve);
+  if (!approve) check((await new Response(enrollment.stderr).text()).includes('local enrollment refused'));
+  await click(view, '#refresh');
+  await wait(view, 'document.querySelector("#message").textContent.includes("Account connected")');
+  check(await view.evaluate('document.querySelector("#nodes").childElementCount') === Number(approve));
+}
+
+async function submit(view, name, command = 'prepare-durable', text = prompt) {
+  const job = join(profile, name);
+  const input = join(profile, name + '.txt');
+  await Bun.write(input, text);
+  run(client('relay_job'), command, node, input, job, 'local-echo-v1');
+  const submission = await Bun.file(join(job, 'submission.json')).json();
+  await upload(view, submission);
+  const id = (submission.submission ?? submission).binding.job_id;
+  await wait(view, `document.getElementById('job-${id}')?.textContent.includes('queued')`);
+  return id;
+}
+async function startWorker(initialize) {
+  stage = 'start local probe worker';
+  const worker = start(client('relay_worker'), node, ...(initialize ? ['--initialize'] : []),
+    '--loopback-development');
+  const first = await worker.stdout.getReader().read();
+  check(new TextDecoder().decode(first.value).includes('local-echo-v1 worker ready'));
+  return worker;
+}
+async function rejectLegacy(view) {
+  const worker = await startWorker(true);
+  stage = 'refuse an ephemeral job without a delivery policy';
+  const id = await submit(view, 'legacy', 'prepare');
+  check(await worker.exited === 1);
+  children.delete(worker);
+  const diagnostic = (await new Response(worker.stderr).text()).trim();
+  check(diagnostic.startsWith('Worker stopped during relay or recovery.') &&
+    diagnostic.includes('prepare-durable') && !diagnostic.includes(id));
+  stage = 'confirm offer without dispatch';
+  const result = await view.evaluate(`api('/v1/jobs/${id}')`);
+  check(result.receipt.state === 'offered' && !result.result);
+  await click(view, '#job-' + id + ' button:last-child');
+  await wait(view, `document.getElementById('job-${id}').textContent.includes('cancelled')`);
+  console.log('The durable example refused a v1 offer without producing a result. Cancellation confirmed.');
+}
+async function echo(view, name, prior) {
+  const worker = await startWorker(false);
+  if (prior) {
+    stage = 'recover the original encrypted packets after restart';
+    const previous = prior.receipt.binding.job_id;
+    await until(async () => {
+      check(worker.exitCode === null);
+      const recovered = await view.evaluate(`api('/v2/jobs/${previous}/delivery?after=0')`);
+      if (!recovered.packets.some(p => p.kind === 'terminal')) {
+        await Bun.sleep(150);
+        return false;
+      }
+      check(isDeepStrictEqual(recovered.packets, prior.packets));
+      return true;
+    });
+    console.log('The restarted worker restored byte-identical encrypted packets before the next request.');
+  }
+  stage = 'submit durable job';
+  // A new job must be new work. Restore the original job's output above
+  // instead of disguising its request as a second execution.
+  const text = prior ? 'Check the reopened local workspace' : prompt;
+  const id = await submit(view, name, 'prepare-durable', text);
+  stage = 'watch sealed job ' + name;
+  await click(view, '#job-' + id + ' button:nth-of-type(2)');
+  try {
+    await wait(view, 'document.querySelector("#message").textContent.includes("Encrypted completion available")');
+  } catch (err) {
+    const page = await view.evaluate(`api('/v2/jobs/${id}/delivery?after=0')`);
+    const state = page.receipt.state;
+    const known = ['queued', 'offered', 'dispatched', 'completed', 'unresolved', 'cancelled'];
+    console.error('Worker exit', worker.exitCode, 'state', known.includes(state) ? state : 'other',
+      'packets', page.packets.length);
+    throw err;
+  }
+  stage = 'interrupt worker before the client imports the completed output';
+  await stop(worker);
+  stage = 'open verified local result';
+  // Read through the signed-in page's own API without a system download dialog.
+  const result = await view.evaluate(`api('/v2/jobs/${id}/delivery?after=0')`);
+  check(result.receipt.binding.job_id === id && result.receipt.state === 'completed');
+  const page = join(profile, name, 'output.json');
+  await Bun.write(page, JSON.stringify(result));
+  run(client('relay_job'), 'import', join(profile, name), page);
+  check(run(client('relay_job'), 'open-durable', join(profile, name)).trim() === text);
+  stage = 'acknowledge local import';
+  const ack = await Bun.file(join(profile, name, 'delivery-ack.json')).json();
+  check(ack.job_id === id && ack.ack.terminal_digest);
+  await upload(view, ack, '#ack-file', '#ack-job');
+  await wait(view, 'document.querySelector("#message").textContent.includes("Owning client receipt acknowledged")');
+  console.log('Worker exited on one Ctrl-C. The client verified, opened and acknowledged its completed output.');
+  return result;
+}
+
+async function checkRepeatedInput(view) {
+  const worker = await startWorker(false);
+  stage = 'reject a prior canonical request submitted with another job identity';
+  const id = await submit(view, 'repeated');
+  await until(() => worker.exitCode !== null);
+  check(await worker.exited === 1);
+  children.delete(worker);
+  const page = await view.evaluate(`api('/v2/jobs/${id}/delivery?after=0')`);
+  check(!page.packets.length && !page.manifest?.terminal_digest);
+  check(run(client('relay_job'), 'open-durable', join(profile, 'first')).trim() === prompt);
+  console.log('A new identity for the original request produced no replacement output.');
+}
+
+async function exercise() {
+  run(authority, 'init', join(profile, 'control.sqlite'), origin);
+  let server = await serve();
+  using view = new Bun.WebView({ width: 1050, height: 900, dataStore: 'ephemeral' });
+  stage = 'create synthetic account';
+  const identity = await signIn(view, 'alice');
+  await pair(view, identity, false);
+  stage = 'refuse startup after declined enrollment';
+  const refusedStart = Bun.spawnSync({
+    cmd: [client('relay_worker'), join(profile, 'declined'), '--loopback-development'],
+    timeout: 5000, stdout: 'pipe', stderr: 'pipe',
+  });
+  check(refusedStart.exitCode === 1 && !refusedStart.stdout.length &&
+    refusedStart.stderr.toString().startsWith('Worker refused startup'));
+  await pair(view, identity, true);
+  stage = 'cancel queued job';
+  const cancelled = await submit(view, 'cancelled', 'prepare');
+  await click(view, '#job-' + cancelled + ' button:last-child');
+  await wait(view, `document.getElementById('job-${cancelled}').textContent.includes('cancelled')`);
+  await rejectLegacy(view);
+  const first = await echo(view, 'first');
+  stage = 'reopen authority and enrolled workspace';
+  await stop(server);
+  server = await serve();
+  await view.navigate(origin);
+  await wait(view, 'document.querySelector("#nodes")?.textContent.includes("Enrolled")');
+  check(await view.evaluate('document.querySelector("#tenant").textContent') === identity);
+  const previous = await view.evaluate(`api('/v1/jobs/${cancelled}')`);
+  check(previous.receipt.state === 'cancelled' && !previous.result);
+  check(run(client('relay_job'), 'open-durable', join(profile, 'first')).trim() === prompt);
+  await checkRepeatedInput(view);
+  // A refusal must not leave a partial journal entry that blocks startup.
+  await echo(view, 'reopened', first);
+  stage = 'revoke enrollment and refuse submission';
+  await click(view, '#nodes button');
+  await wait(view, 'document.querySelector("#nodes").textContent.includes("Revoked")');
+  const before = await view.evaluate('document.querySelector("#jobs").childElementCount');
+  const refused = join(profile, 'refused');
+  run(client('relay_job'), 'prepare-durable', node, join(profile, 'first.txt'), refused, 'local-echo-v1');
+  await upload(view, await Bun.file(join(refused, 'submission.json')).json());
+  await wait(view, 'document.querySelector("#message").textContent.includes("refused")');
+  check(await view.evaluate('document.querySelector("#jobs").childElementCount') === before);
+  await stop(server);
+  console.log('Installed authority passed WebKit signup, decline, enrollment, cancellation, two local echoes across worker and service restart, and revoked-node refusal.');
+}
+
+try {
+  await exercise();
+} catch (err) {
+  // Pairing codes, browser state, private files and child output stay private.
+  console.error('Installed journey failed during ' + stage, err?.name, err?.line);
+  process.exitCode = 1;
+} finally {
+  for (const child of children) {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+  }
+}
