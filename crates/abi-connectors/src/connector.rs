@@ -93,7 +93,7 @@ impl fmt::Display for TransportMode {
 }
 
 /// Per-connector configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConnectorConfig {
     /// Provider credential.
     pub api_key: String,
@@ -103,6 +103,15 @@ pub struct ConnectorConfig {
     pub timeout_ms: u32,
     /// Which transport to use.
     pub transport: TransportMode,
+}
+
+impl fmt::Debug for ConnectorConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectorConfig")
+            .field("transport", &self.transport)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ConnectorConfig {
@@ -171,12 +180,21 @@ impl ConnectorConfig {
 ///
 /// The Zig struct carried an `owned` flag and a manual `deinit`, because the body
 /// might be borrowed or heap-allocated. Rust ownership makes both unnecessary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Response {
     /// HTTP status, or 200 for a synthesized local response.
     pub status: u16,
     /// Response body.
     pub body: String,
+}
+
+impl fmt::Debug for Response {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("body_bytes", &self.body.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Response {

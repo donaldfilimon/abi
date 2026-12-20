@@ -2,6 +2,15 @@
 
 ## Approved complete-ABI execution (2026-10-23)
 
+- [x] (2026-12-20 UTC, C12 local) Verify explicit opt-in on all three
+  connector clients. Publish one CLI answer only after a complete, nonempty
+  provider response. Keep offline fallback before dispatch. A failed or
+  cancelled request must leave no partial answer or replay on restart.
+  The 24 focused `c12` tests cover the connector clients, the Anthropic
+  renderer and a real CLI with a disposable loopback bridge. All four CLI
+  golden tests passed. Live account acceptance and remote cancellation
+  remain unverified. The HTTP transport still buffers the bounded response.
+
 - [x] (2026-12-19, local) Give child readiness signals their own lines even
   when the serial test harness prints a prefix. The ten interrupted import
   and reconnect checks passed with both one and three test threads.
