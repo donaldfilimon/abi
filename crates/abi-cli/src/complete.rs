@@ -147,13 +147,7 @@ fn run_learn(input: &str, model: &str) -> Outcome {
         learn: Some((
             learned.evidence_count,
             learned.adapted,
-            match learned.persistence_status {
-                LearnPersistenceStatus::Committed => "persistence+adaptation+recall",
-                LearnPersistenceStatus::AuditRejected | LearnPersistenceStatus::Disabled => {
-                    "adaptation-only"
-                }
-                LearnPersistenceStatus::OutcomeUnknown => "adaptation-only+write-unknown",
-            },
+            learned.persistence_status,
         )),
         kv: after.kv_entries.saturating_sub(before.kv_entries),
         vectors: after.vectors.saturating_sub(before.vectors),

@@ -76,53 +76,42 @@ fn learning_without_persistent_store_emits_clear_error() {
     assert!(!outcome.stdout.contains("requested_model="));
 }
 
-/// The `self_learn_cycle` field must not report a completed
-/// persistence+adaptation+recall cycle when the learning write was skipped or
-/// its outcome is unknown. A constant claim of a completed cycle would
-/// contradict the `persisted=` and `wdbx_status=` fields on the same output.
 #[test]
-fn self_learn_cycle_reports_the_outcome_that_actually_happened() {
-    let committed = render_local(&MetaReport {
-        requested_model: "m",
-        profile: "p",
-        audit_passed: true,
-        escore: 1.0,
-        audit_vetoed: false,
-        persisted: true,
-        learn: Some((3, true, "persistence+adaptation+recall")),
-        kv: 0,
-        vectors: 0,
-        blocks: 0,
-        query_id: None,
-        response_id: None,
-        block_hex: None,
-        wdbx_status: None,
-        output: "out",
-    });
-    assert!(committed.contains("self_learn_cycle=persistence+adaptation+recall"));
-    assert!(committed.contains("persisted=true"));
+fn self_learn_cycle_distinguishes_router_updates_from_evidence_writes() {
+    use LearnPersistenceStatus::{AuditRejected, Committed, Disabled, OutcomeUnknown};
 
-    let skipped = render_local(&MetaReport {
-        requested_model: "m",
-        profile: "p",
-        audit_passed: false,
-        escore: 0.0,
-        audit_vetoed: true,
-        persisted: false,
-        learn: Some((0, false, "adaptation-only")),
-        kv: 0,
-        vectors: 0,
-        blocks: 0,
-        query_id: None,
-        response_id: None,
-        block_hex: None,
-        wdbx_status: Some("audit rejected; learning write skipped"),
-        output: "out",
-    });
-    assert!(skipped.contains("self_learn_cycle=adaptation-only"));
-    assert!(!skipped.contains("self_learn_cycle=persistence+adaptation+recall"));
-    assert!(skipped.contains("persisted=false"));
-    assert!(skipped.contains("audit rejected; learning write skipped"));
+    for (status, adapted, expected) in [
+        (AuditRejected, false, "audit-rejected"),
+        (Disabled, false, "persistence-disabled"),
+        (Disabled, true, "adaptation-only"),
+        (OutcomeUnknown, false, "write-unknown"),
+        (OutcomeUnknown, true, "adaptation+write-unknown"),
+        (Committed, false, "persistence+recall"),
+        (Committed, true, "persistence+adaptation+recall"),
+    ] {
+        let text = render_local(&MetaReport {
+            requested_model: "m",
+            profile: "p",
+            audit_passed: status != AuditRejected,
+            escore: 1.0,
+            audit_vetoed: status == AuditRejected,
+            persisted: status == Committed,
+            learn: Some((1, adapted, status)),
+            kv: 0,
+            vectors: 0,
+            blocks: 0,
+            query_id: None,
+            response_id: None,
+            block_hex: None,
+            wdbx_status: None,
+            output: "out",
+        });
+        let first = text.lines().next().expect("metadata");
+        assert!(
+            first.contains(&format!(" adapted={adapted} self_learn_cycle={expected} ")),
+            "{status:?} with adapted={adapted}: {first}"
+        );
+    }
 }
 
 /// The checked-in SEA learn smoke inspects only the FIRST output line, on
@@ -140,7 +129,7 @@ fn learn_markers_all_share_the_first_output_line() {
         escore: 1.0,
         audit_vetoed: false,
         persisted: true,
-        learn: Some((2, true, "persistence+adaptation+recall")),
+        learn: Some((2, true, LearnPersistenceStatus::Committed)),
         kv: 1,
         vectors: 2,
         blocks: 1,
