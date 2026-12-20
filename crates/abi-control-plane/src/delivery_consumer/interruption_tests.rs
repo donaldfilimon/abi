@@ -50,7 +50,9 @@ fn assert_force_killed(status: ExitStatus) {
 }
 
 fn pause_checkpoint(point: &str) {
-    println!("CHECKPOINT:{point}");
+    // Serial libtest prints the test name without a trailing newline.
+    // Keep the checkpoint at column zero for the parent's strict reader.
+    println!("\nCHECKPOINT:{point}");
     std::io::stdout().flush().unwrap();
     let mut line = String::new();
     assert_eq!(
@@ -96,6 +98,7 @@ fn kill_at(path: &Path, page: &DeliveryPage, checkpoint: &str) {
             .args([
                 "--exact",
                 "delivery_consumer::interruption_tests::import_kill_child",
+                "--test-threads=1",
                 "--nocapture",
             ])
             .stdin(Stdio::piped())

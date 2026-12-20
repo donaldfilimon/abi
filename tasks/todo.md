@@ -2,6 +2,10 @@
 
 ## Approved complete-ABI execution (2026-10-23)
 
+- [x] (2026-12-19, local) Give child readiness signals their own lines even
+  when the serial test harness prints a prefix. The ten interrupted import
+  and reconnect checks passed with both one and three test threads.
+
 - [x] (2026-12-19, C11 local) Scheduled gateway heartbeats across idle reads,
   retained partial WebSocket frames and closed on a missing acknowledgment.
   Verified with a local TLS peer. Live Discord acceptance remains external.

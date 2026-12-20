@@ -37,6 +37,7 @@ impl Process {
             .args([
                 "--exact",
                 "service::tests::reconnect_process::recovery_child",
+                "--test-threads=1",
                 "--nocapture",
             ])
             .stdin(Stdio::piped())
@@ -90,7 +91,9 @@ fn wait_boundary(value: &str) {
     let _ = std::io::stdin().read_line(&mut line);
 }
 fn boundary(value: &str) {
-    println!("RECOVERY_READY {value}");
+    // Serial libtest leaves its test-name prefix on the current line.
+    // Always frame readiness separately, including the first signal.
+    println!("\nRECOVERY_READY {value}");
     std::io::stdout().flush().unwrap();
 }
 struct Counted(std::path::PathBuf);
