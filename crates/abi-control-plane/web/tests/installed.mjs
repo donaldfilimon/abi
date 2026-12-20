@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { click, signIn, until, upload, wait } from './lifecycle.mjs';
 
-const [flag, profile, origin, authority, clients] = Bun.argv.slice(2);
+const [flag, profile, origin, authority, clients, scratchWorker] = Bun.argv.slice(2);
 if (flag !== '--profile' || !profile || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) {
   throw new Error('Use the local installed authority test.');
 }
@@ -43,10 +43,12 @@ async function serve() {
   return server;
 }
 
-async function pair(view, identity, approve) {
+async function pair(view, identity, approve, capability = 'model.infer') {
   stage = approve ? 'confirm exact enrollment' : 'decline enrollment';
-  const directory = approve ? node : join(profile, 'declined');
-  const enrollment = start(client('enroll'), origin, directory);
+  const tools = capability === 'tool.execute';
+  const directory = tools ? join(profile, 'scratch-node') : approve ? node : join(profile, 'declined');
+  const before = await view.evaluate('document.querySelector("#nodes").childElementCount');
+  const enrollment = start(client('enroll'), origin, directory, ...(tools ? ['--tools'] : []));
   let output = '';
   let submitted = false;
   let confirmed = false;
@@ -66,7 +68,7 @@ async function pair(view, identity, approve) {
       const shown = JSON.parse(await view.evaluate('document.querySelector("#preview").textContent'));
       check(isDeepStrictEqual(shown, claim) && isDeepStrictEqual(claim.public_key, JSON.parse(match[2])));
       check(identity === `Account ${claim.account_id} · Workspace ${claim.tenant_id}`);
-      check(isDeepStrictEqual(claim.capabilities, ['model.infer']));
+      check(isDeepStrictEqual(claim.capabilities, [capability]));
       enrollment.stdin.write((approve ? claim.account_id : 'decline') + '\n');
       await enrollment.stdin.end();
       confirmed = true;
@@ -79,7 +81,8 @@ async function pair(view, identity, approve) {
   if (!approve) check((await new Response(enrollment.stderr).text()).includes('local enrollment refused'));
   await click(view, '#refresh');
   await wait(view, 'document.querySelector("#message").textContent.includes("Account connected")');
-  check(await view.evaluate('document.querySelector("#nodes").childElementCount') === Number(approve));
+  await wait(view, `document.querySelector("#nodes").childElementCount === ${before + Number(approve)}`);
+  return directory;
 }
 
 async function submit(view, name, command = 'prepare-durable', text = prompt) {
@@ -250,6 +253,14 @@ async function exercise() {
   using view = new Bun.WebView({ width: 1050, height: 900, dataStore: 'ephemeral' });
   stage = 'create synthetic account';
   const identity = await signIn(view, 'alice');
+  async function restartAuthority() {
+    await stop(server);
+    server = await serve();
+    await view.navigate('about:blank');
+    await view.navigate(origin);
+    await wait(view, 'document.querySelector("#nodes")?.textContent.includes("Enrolled")');
+    check(await view.evaluate('document.querySelector("#tenant").textContent') === identity);
+  }
   await pair(view, identity, false);
   stage = 'refuse startup after declined enrollment';
   const refusedStart = Bun.spawnSync({
@@ -269,12 +280,7 @@ async function exercise() {
   // No worker is running. A queued handoff at authority restart is unresolved.
   await submit(view, 'interrupted', 'prepare-durable', 'Interrupted local handoff');
   stage = 'reopen authority and enrolled workspace';
-  await stop(server);
-  server = await serve();
-  await view.navigate('about:blank');
-  await view.navigate(origin);
-  await wait(view, 'document.querySelector("#nodes")?.textContent.includes("Enrolled")');
-  check(await view.evaluate('document.querySelector("#tenant").textContent') === identity);
+  await restartAuthority();
   const previous = await view.evaluate(`api('/v1/jobs/${cancelled}')`);
   check(previous.receipt.state === 'cancelled' && !previous.result);
   await retryReceipts(view);
@@ -282,8 +288,19 @@ async function exercise() {
   await checkRepeatedInput(view);
   // A refusal must not leave a partial journal entry that blocks startup.
   await echo(view, 'reopened', first);
+  if (scratchWorker !== undefined) {
+    stage = 'separate tool-only enrollment';
+    check(scratchWorker === join(profile, 'governed_relay_worker'));
+    const tools = await pair(view, identity, true, 'tool.execute');
+    const { exerciseScratch } = await import('./scratch.mjs');
+    stage = 'local scratch review';
+    await exerciseScratch({ view, profile, node, tools, scratchWorker, client, run, restartAuthority });
+  }
   stage = 'revoke enrollment and refuse submission';
-  await click(view, '#nodes button');
+  const modelIndex = await view.evaluate(`Array.from(document.querySelectorAll('#nodes li'))
+    .findIndex(row => row.textContent.includes('model.infer'))`);
+  check(modelIndex >= 0);
+  await click(view, `#nodes li:nth-child(${modelIndex + 1}) button`);
   await wait(view, 'document.querySelector("#nodes").textContent.includes("Revoked")');
   const before = await view.evaluate('document.querySelector("#jobs").childElementCount');
   const refused = join(profile, 'refused');
