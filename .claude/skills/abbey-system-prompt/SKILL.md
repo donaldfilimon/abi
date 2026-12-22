@@ -5,7 +5,7 @@ description: >-
   (`src/ask.rs`) and keep the hosted Grok bots (Grok Bot Abbey, Aviva Grok)
   in step with them. Use when the user says "improve grok bots", "abbey prompt",
   "persona prompt", "ask.rs", "system prompt", "tip floor", asks to change how
-  Abbey/Aviva/Abi speak on Discord, or after an abbey-bot PR merges and the
+  Abbey/Aviva/Abi speak on Discord, or after an abbey-bot change lands and the
   hosted bot's tip floor needs bumping. Runs as /abbey-system-prompt.
 ---
 
@@ -15,7 +15,7 @@ Two different bots share one voice, and they must not share one text.
 
 | Bot | Where the copy lives | Carries a tip floor? |
 |---|---|---|
-| Discord Abbey (Rust `abbey-bot`, live launchd service) | `~/dev/active/abbey-bot/src/ask.rs` | **No, by design** |
+| Discord Abbey (Rust `abbey-bot`) | `~/sources/repos/abbey/engines/abbey-bot/src/ask.rs` | **No, by design** |
 | Hosted Grok Bot Abbey / Aviva Grok (grok.com) | the bot's instructions on grok.com; no local copy, no connector | **Yes** |
 
 The hosted bots run inside a Grok goal loop that maintains the repository, so
@@ -83,23 +83,12 @@ is the only thing this skill edits.
 
 ### Procedure
 
-1. The shared checkout is edited by other agents (a Grok goal loop has been
-   caught writing it). Never `git checkout` there. Work in a worktree beside
-   the repo: `git -C ~/dev/active/abbey-bot worktree add
-   ../abbey-bot-wt-<topic>-<date> -b content/<topic>-<date> origin/main`.
+1. `engines/abbey-bot` is imported source inside the `abbey` repository. Read
+   `~/sources/repos/abbey/AGENTS.md` first and follow its rule for `engines/`;
+   if it says not to edit there, take the change to Donald.
 2. Edit copy and the pinning tests together. Keep `persona.rs` untouched.
-3. `cargo fmt --all`, then `cargo test --locked ask` (single crate: no `-p`,
-   no `--workspace`), then the real gate: `./check.sh > log 2>&1; echo
-   "EXIT: $?"`, exit read from the log, `--locked` untouched. Drop
-   `~/.swiftly/bin` from `PATH` first.
-4. Add a dated line to `tasks/goals.md` (every merge here does).
-5. Commit, push the branch, open the PR. Hosted `Gate` will complete in
-   seconds with 0 steps: that is the account billing lock, UNMEASURABLE, not
-   a failure; say so in the PR body and do not chase it.
-6. Merge, then remove the worktree and delete the branch
-   (`git worktree remove`, `git branch -d`, `git worktree prune`). Do not
-   fast-forward the shared checkout's `main` yourself, and do not redeploy the
-   launchd service: merge is not deploy, and both are Donald's calls.
+3. Run `cargo test --locked ask`, then the gate named in `abbey/AGENTS.md`.
+4. Commit on local `main`. Do not deploy the bot: that is Donald's call.
 
 ## Hosted side: grok.com bots
 
@@ -107,20 +96,10 @@ No connector reaches grok.com from this machine. The update path is: Donald
 pastes the bot's current instructions, you return revised text, Donald pastes
 it back. Offer the browser pane only as the alternative.
 
-After each abbey-bot merge, the one routine edit is the **tip floor**: bump it
-to the merged PR number and `main` SHA (`git -C ~/dev/active/abbey-bot
-log -1 --format=%h origin/main` after a fetch). Everything else in the hosted
+After each abbey-bot change lands, the one routine edit is the **tip floor**: bump it
+to the current `main` commit (`git -C ~/sources/repos/abbey log -1 --format=%h`). Everything else in the hosted
 text changes only when the voice or the honesty rules change, and then the
 Discord copy changes in the same pass so the two do not drift in substance.
 
 Keep the two texts different in kind: the hosted bot may say "tip floor
 #N / <sha>+" and speak in claim labels; the Discord bot may not.
-
-## Related
-
-- `~/claude-account-skills/skills/discord-abbey/` is the claude.ai account
-  skill covering both Discord bots' architecture; it is uploaded separately
-  through claude.ai Settings → Capabilities → Skills and is not synced by
-  `/sync-clis`. Link to it, do not duplicate it.
-- `dev/active/abbey-bot/AGENTS.md` is the operational authority for the live
-  service, the worktree rule, and the gate.

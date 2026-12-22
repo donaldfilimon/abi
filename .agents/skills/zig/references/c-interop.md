@@ -5,7 +5,7 @@
 # Zig C interop on master
 
 Verified against the zvm master toolchain on this Mac:
-`/Users/donaldfilimon/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`.
+`~/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`.
 Everything below was compiled, linked and run; the round-trip project at the end
 built, tested and executed clean.
 

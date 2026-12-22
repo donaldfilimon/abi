@@ -9,6 +9,8 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
+# Never touch the live ~/.abi store.
+export ABI_WDBX_PATH=:memory: ABI_WDBX_PERSIST=0
 ABI="$REPO_ROOT/target/debug/abi"
 CORPUS="${1:-the quick brown fox jumps over the lazy dog the quick brown fox}"
 SEED="${2:-t}"

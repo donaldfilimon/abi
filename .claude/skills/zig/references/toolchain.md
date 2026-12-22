@@ -10,8 +10,8 @@ Zig here is **master/nightly**, installed through zvm. Measured 2026-09-06.
 
 ```
 zig version        -> 0.17.0-dev.2018+ab30a0b9a
-zig env .zig_exe   -> /Users/donaldfilimon/.zvm/master/zig
-zig env .std_dir   -> /Users/donaldfilimon/.zvm/master/lib/std
+zig env .zig_exe   -> ~/.zvm/master/zig
+zig env .std_dir   -> ~/.zvm/master/lib/std
 zig env .target    -> aarch64-macos.27.0...27.0-none
 global cache       -> ~/.cache/zig
 ```
@@ -43,7 +43,7 @@ whence -pa zig        # zsh; `command -v -a` is a bash-ism zsh rejects
 ```
 
 Pin the binary explicitly in scripts and in anything you report as evidence:
-`/Users/donaldfilimon/.zvm/bin/zig`.
+`~/.zvm/bin/zig`.
 
 ## Reading the standard library
 
@@ -117,7 +117,7 @@ cat > s.zig <<'EOF'
 const std = @import("std");
 test "claim" { try std.testing.expect(true); }
 EOF
-/Users/donaldfilimon/.zvm/bin/zig test s.zig
+~/.zvm/bin/zig test s.zig
 ```
 
 `zig ast-check <file>` catches syntax and simple semantic errors without a full

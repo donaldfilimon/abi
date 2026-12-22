@@ -5,8 +5,8 @@
 # Zig build system on master
 
 Verified against the zvm master toolchain on this Mac:
-`/Users/donaldfilimon/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`,
-std source under `/Users/donaldfilimon/.zvm/master/lib/`.
+`~/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`,
+std source under `~/.zvm/master/lib/`.
 Every claim below was either read out of that std source or produced by running
 that binary. The build API churns every release, so re-verify against the
 installed toolchain rather than trusting recalled idiom.
@@ -42,7 +42,7 @@ and `init.minimal.args` come from.
 ```bash
 mkdir -p /private/tmp/zig-build-scratch/scratchpkg
 cd /private/tmp/zig-build-scratch/scratchpkg
-/Users/donaldfilimon/.zvm/bin/zig init
+~/.zvm/bin/zig init
 ```
 
 Read the generated `build.zig` and `build.zig.zon`. They are regenerated with

@@ -3,11 +3,13 @@
 # surfaces that run fully LOCALLY — the Twilio ConversationRelay simulation and
 # the auth-status report. No credentials, no network, no `.live` transport.
 #
-# Usage: .claude/skills/connector-localcheck/connectors.sh ["caller utterance"]
+# Usage: .agents/skills/connector-localcheck/connectors.sh ["caller utterance"]
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
+# Never touch the live ~/.abi store.
+export ABI_WDBX_PATH=:memory: ABI_WDBX_PERSIST=0
 ABI="$REPO_ROOT/target/debug/abi"
 UTTER="${1:-I need account help}"
 fail=0

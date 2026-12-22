@@ -6,8 +6,8 @@
 
 Ground truth for this file is the installed toolchain, measured 2026-09-06:
 
-- binary `/Users/donaldfilimon/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`
-- stdlib source `/Users/donaldfilimon/.zvm/master/lib/std/`
+- binary `~/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`
+- stdlib source `~/.zvm/master/lib/std/`
 - every snippet below was compiled with that binary before it was written down
 
 Citations are `lib/std/<path>.zig:<line>` against that tree. Line numbers drift on
@@ -680,8 +680,8 @@ Never write a Zig `std.Io` snippet from memory. Compile it:
 
 ```sh
 mkdir -p /private/tmp/zig-std-scratch && cd /private/tmp/zig-std-scratch
-/Users/donaldfilimon/.zvm/bin/zig test snippet.zig        # tests
-/Users/donaldfilimon/.zvm/bin/zig build-exe snippet_main.zig  # programs with main
+~/.zvm/bin/zig test snippet.zig        # tests
+~/.zvm/bin/zig build-exe snippet_main.zig  # programs with main
 ```
 
 Scratch goes in `/private/tmp`, never iCloud and never the home root. Redirect to

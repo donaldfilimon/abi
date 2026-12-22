@@ -4,9 +4,9 @@
 
 # Zig `@`-builtins on master
 
-Ground truth for this file: the toolchain at `/Users/donaldfilimon/.zvm/bin/zig`,
+Ground truth for this file: the toolchain at `~/.zvm/bin/zig`,
 version `0.17.0-dev.2018+ab30a0b9a`, and its stdlib at
-`/Users/donaldfilimon/.zvm/master/lib/std/`.
+`~/.zvm/master/lib/std/`.
 
 ## How this list was sourced
 
@@ -37,7 +37,7 @@ the runnable ones with:
 
 ```sh
 mkdir -p /private/tmp/zig-comptime-scratch && cd /private/tmp/zig-comptime-scratch
-/Users/donaldfilimon/.zvm/bin/zig test snippet.zig
+~/.zvm/bin/zig test snippet.zig
 ```
 
 ## Changed on master

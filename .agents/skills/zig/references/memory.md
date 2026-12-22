@@ -6,8 +6,8 @@
 
 Ground truth is the installed toolchain, not older tutorials:
 
-- `zig` `0.17.0-dev.2018+ab30a0b9a` at `/Users/donaldfilimon/.zvm/bin/zig`
-- stdlib at `/Users/donaldfilimon/.zvm/master/lib/std/`
+- `zig` `0.17.0-dev.2018+ab30a0b9a` at `~/.zvm/bin/zig`
+- stdlib at `~/.zvm/master/lib/std/`
 
 Compile anything uncertain in `/private/tmp/zig-skill-scratch`.
 

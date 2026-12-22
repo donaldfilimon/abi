@@ -7,9 +7,9 @@
 Ground truth for this skill is the locally installed toolchain, not the 0.13/0.14
 documentation and not model memory:
 
-- `zig` `0.17.0-dev.2018+ab30a0b9a` at `/Users/donaldfilimon/.zvm/bin/zig`
-- stdlib at `/Users/donaldfilimon/.zvm/master/lib/std/`
-- langref for this exact build at `/Users/donaldfilimon/.zvm/master/doc/langref.html`
+- `zig` `0.17.0-dev.2018+ab30a0b9a` at `~/.zvm/bin/zig`
+- stdlib at `~/.zvm/master/lib/std/`
+- langref for this exact build at `~/.zvm/master/doc/langref.html`
 
 Verify anything uncertain by compiling it in `/private/tmp/zig-skill-scratch`, never
 in the home root and never on an iCloud path.

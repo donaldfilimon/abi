@@ -4,12 +4,14 @@
 # the command a real terminal so we can exercise the interactive path, capture the
 # rendered pane, send the quit key, and tear the session down.
 #
-# Usage: .claude/skills/run-tui/tui.sh [command]   # command: dashboard (default) | tui
+# Usage: .agents/skills/run-tui/tui.sh [command]   # command: dashboard (default) | tui
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
-export PATH="$PATH:/opt/homebrew/bin"   # append (not prepend!) so brew tmux is found without shadowing rustup with brew's stable cargo
+# Default to an in-memory store; set ABI_WDBX_PATH to open another.
+export ABI_WDBX_PATH="${ABI_WDBX_PATH:-:memory:}"
+export PATH="$PATH:/opt/homebrew/bin"   # append so brew tmux is found; keep rustup/cargo.sh toolchain first
 ABI="$REPO_ROOT/target/debug/abi"
 CMD="${1:-dashboard}"
 SESSION="abi-tui-skill-$$"

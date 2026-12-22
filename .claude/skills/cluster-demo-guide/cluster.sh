@@ -3,11 +3,13 @@
 # Raft-style consensus demo (elect -> replicate -> fail over -> re-elect) plus
 # the single-node status report. Asserts the consensus markers.
 #
-# Usage: .claude/skills/cluster-demo-guide/cluster.sh [nodes]   # default 3
+# Usage: .agents/skills/cluster-demo-guide/cluster.sh [nodes]   # default 3
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
+# Never touch the live ~/.abi store.
+export ABI_WDBX_PATH=:memory: ABI_WDBX_PERSIST=0
 ABI="$REPO_ROOT/target/debug/abi"
 NODES="${1:-3}"
 case "$NODES" in ''|*[!0-9]*) echo "usage: cluster.sh [nodes]" >&2; exit 2;; esac

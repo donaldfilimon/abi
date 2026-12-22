@@ -13,9 +13,6 @@ Intentions live in `tasks/goals.md`, one coarse `##` section each. Steps live in
 `tasks/todo.md` beside it. A green gate proves a slice; a goal is `done` only
 when its acceptance criteria hold.
 
-When `donald-mode` is available, follow its autonomy rules for `continue`,
-`do all` and `finalize`.
-
 ## Section format
 
 ```markdown
@@ -41,7 +38,7 @@ reply.
 
 1. **Write ledger:** the nearest `tasks/goals.md` walking up to the enclosing
    git repository root; otherwise `~/tasks/goals.md`. Container directories
-   (`~/dev/active`) and home use `~/tasks/goals.md`.
+   (`~/sources/repos`) and home use `~/tasks/goals.md`.
 2. **Read set:** the write ledger, plus, inside a repository, every open
    section of `~/tasks/goals.md` whose header names this repository (its
    directory name, its remote repo name, or the project's name, e.g. "Cell"
@@ -56,7 +53,7 @@ reply.
    `.agents/skills/goals` adds abi gates and claim rules): inside that
    repository follow it too; this skill stays the contract.
 5. Create a `tasks/goals.md` (header `# Goals`) only inside a git repository,
-   and only for `capture` or `execute`. Home root, `~/dev/active`, `~/Archive`
+   and only for `capture` or `execute`. Home root, `~/sources/repos`
    and iCloud paths never get one.
 
 Open sections with line numbers, in any ledger size (header line, then its

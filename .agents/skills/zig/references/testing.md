@@ -5,8 +5,8 @@
 # Zig testing on master
 
 Verified against the zvm master toolchain on this Mac:
-`/Users/donaldfilimon/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`.
-Source of truth is `/Users/donaldfilimon/.zvm/master/lib/std/testing.zig`
+`~/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`.
+Source of truth is `~/.zvm/master/lib/std/testing.zig`
 (1427 lines) plus `lib/std/testing/Smith.zig` and
 `lib/std/compiler/test_runner.zig`. Every assertion listed below was compiled
 and run; nothing here is recalled.
@@ -279,10 +279,10 @@ out through your test to `test_runner.zig`:
 ```
 2/2 fail.test.bad equal...expected 1, found 2
 FAIL (TestExpectedEqual)
-/Users/donaldfilimon/.zvm/master/lib/std/testing.zig:93:17: 0x1030f694f in expectEqualInner__func_997 (test)
+~/.zvm/master/lib/std/testing.zig:93:17: 0x1030f694f in expectEqualInner__func_997 (test)
                 return error.TestExpectedEqual;
                 ^
-/Users/donaldfilimon/.zvm/master/lib/std/testing.zig:57:5: 0x1030f69df in expectEqual (test)
+~/.zvm/master/lib/std/testing.zig:57:5: 0x1030f69df in expectEqual (test)
     return expectEqualInner(T, expected, actual);
     ^
 /private/tmp/zig-build-scratch/tst/fail.zig:8:5: 0x1030f6a1f in test.bad equal (test)
@@ -296,7 +296,7 @@ same binary by hand:
 
 ```
 error: the following test command failed with exit code 1:
-/Users/donaldfilimon/.cache/zig/o/<hash>/test --seed=0xd8e4aaef
+~/.cache/zig/o/<hash>/test --seed=0xd8e4aaef
 ```
 
 `std.testing.backend_can_print` (`:32`) gates the pretty output on backends that

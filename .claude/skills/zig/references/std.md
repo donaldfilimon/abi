@@ -6,8 +6,8 @@
 
 Ground truth is the installed toolchain, measured 2026-09-06:
 
-- binary `/Users/donaldfilimon/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`
-- stdlib source `/Users/donaldfilimon/.zvm/master/lib/std/`, 100 top-level entries
+- binary `~/.zvm/bin/zig`, version `0.17.0-dev.2018+ab30a0b9a`
+- stdlib source `~/.zvm/master/lib/std/`, 100 top-level entries
 - every code sample below was compiled and run with that binary
 
 Citations are `lib/std/<path>.zig:<line>` against that tree. Names are durable,
@@ -574,8 +574,8 @@ Never write a Zig snippet from memory on this toolchain. Compile it:
 
 ```sh
 mkdir -p /private/tmp/zig-std-scratch && cd /private/tmp/zig-std-scratch
-/Users/donaldfilimon/.zvm/bin/zig test snippet.zig
-/Users/donaldfilimon/.zvm/bin/zig build-exe snippet_main.zig
+~/.zvm/bin/zig test snippet.zig
+~/.zvm/bin/zig build-exe snippet_main.zig
 ```
 
 Scratch goes in `/private/tmp`, never iCloud and never the home root. Redirect to
@@ -586,7 +586,7 @@ A piped `| tail` reports tail's exit status, not zig's, and zsh has no
 Before listing a name in a doc or a review comment, confirm it:
 
 ```sh
-grep -n '^pub fn <name>\|^pub const <name>' /Users/donaldfilimon/.zvm/master/lib/std/<module>.zig
+grep -n '^pub fn <name>\|^pub const <name>' ~/.zvm/master/lib/std/<module>.zig
 ```
 
 ## Marked unverified

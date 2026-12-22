@@ -6,11 +6,13 @@
 # tear the node down. The node blocks in the accept loop, so readiness is the
 # marker in its log, not process exit. Loopback only; always killed on exit.
 #
-# Usage: .claude/skills/wdbx-cluster-serve/cluster-serve.sh [port]   # default 8092
+# Usage: .agents/skills/wdbx-cluster-serve/cluster-serve.sh [port]   # default 8092
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
+# Never touch the live ~/.abi store.
+export ABI_WDBX_PATH=:memory: ABI_WDBX_PERSIST=0
 ABI="$REPO_ROOT/target/debug/abi"
 PORT="${1:-8092}"
 case "$PORT" in
@@ -30,7 +32,7 @@ say "build cli"
 ./tools/cargo.sh build -p abi-cli >/dev/null 2>&1 && echo "[ok] build" || { echo "[FAIL] build"; exit 1; }
 [ -x "$ABI" ] || { echo "[FAIL] $ABI not produced"; exit 1; }
 
-MARKER="serving consensus RPC on 127.0.0.1:$PORT"
+MARKER="wdbx cluster RPC serving on 127.0.0.1:$PORT"
 
 say "launch WDBX consensus node on 127.0.0.1:$PORT"
 "$ABI" wdbx cluster serve "$PORT" >"$LOG" 2>&1 &

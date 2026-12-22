@@ -3,11 +3,13 @@
 # int8 embedding compression, additive homomorphic sum, and DGHV somewhat-
 # homomorphic eval. Asserts each section's match/ratio marker.
 #
-# Usage: .claude/skills/secure-demo/secure.sh
+# Usage: .agents/skills/secure-demo/secure.sh
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
+# Never touch the live ~/.abi store.
+export ABI_WDBX_PATH=:memory: ABI_WDBX_PERSIST=0
 ABI="$REPO_ROOT/target/debug/abi"
 fail=0
 say() { printf '\n=== %s ===\n' "$*"; }

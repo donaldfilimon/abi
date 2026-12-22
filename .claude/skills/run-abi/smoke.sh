@@ -14,9 +14,14 @@ REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
 
 ABI="$REPO_ROOT/target/debug/abi"
-ABI_MCP="$REPO_ROOT/target/debug/abi-mcp"
+ABI_MCP="$REPO_ROOT/target/release/abi-mcp"
 STORE="$REPO_ROOT/target/debug/smoke-memory.jsonl"
 TRANSCRIPT="$REPO_ROOT/target/debug/run-abi-smoke.txt"
+
+# Never inherit a caller's live store. Explicit-path WDBX commands below still
+# exercise their scratch store; ordinary completion and MCP stay in memory.
+export ABI_WDBX_PATH=:memory:
+export ABI_WDBX_PERSIST=0
 
 fail=0
 pass=0
@@ -50,11 +55,17 @@ run() {
 : > "$TRANSCRIPT"
 log "=== run-abi smoke @ $(date) ==="
 log "repo: $REPO_ROOT"
-log "rustc: $(./tools/cargo.sh rustc --version -- --version 2>/dev/null | head -1 || echo MISSING)"
+log "rustc: $(rustup which rustc 2>/dev/null || echo MISSING)"
 
 # --- Build ---------------------------------------------------------------
-run "build cli"  "-" -- ./tools/cargo.sh build -p abi-cli
-run "build mcp"  "-" -- ./tools/cargo.sh build -p abi-mcp
+run "build cli"  "-" -- ./tools/cargo.sh build --locked -p abi-cli --target-dir "$REPO_ROOT/target"
+# The launcher prefers release: rebuild that exact profile before exercising it.
+run "build mcp"  "-" -- ./tools/cargo.sh build --locked --release -p abi-mcp --target-dir "$REPO_ROOT/target"
+
+if [ "$fail" -ne 0 ]; then
+    log "FATAL: build failed; refusing to exercise stale binaries"
+    exit 1
+fi
 
 if [ ! -x "$ABI" ] || [ ! -x "$ABI_MCP" ]; then
     log "FATAL: binaries not produced (abi=$ABI abi-mcp=$ABI_MCP)"
@@ -68,10 +79,10 @@ run "cli scheduler"     "source=cli-scheduler-status" -- "$ABI" scheduler status
 run "cli complete"      "model=claude-fable-5"   -- "$ABI" complete "smoke: summarize scheduler status"
 run "cli plugin list"   "Installed Plugins (" -- "$ABI" plugin list
 run "cli agent multi"   "MULTI-AGENT RESULTS" -- "$ABI" agent multi "smoke multi"
-run "cli agent browser" "browser-orchestration" -- "$ABI" agent browser "smoke browser"
+run "cli agent browser" "orchestration=browser-local" -- "$ABI" agent browser "smoke browser"
 
 # --- WDBX store round-trip ----------------------------------------------
-rm -f "$STORE"
+rm -f "$STORE" "$STORE".active && rm -rf "$STORE".v2-*
 run "wdbx db init"      "initialized empty WDBX" -- "$ABI" wdbx db init "$STORE"
 run "wdbx block insert" "appended block"          -- "$ABI" wdbx block insert "$STORE" abi '{"note":"smoke checkpoint"}'
 run "wdbx query"        "blocks"                  -- "$ABI" wdbx query "$STORE"
@@ -85,7 +96,7 @@ MCP_OUT=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"scheduler_info","arguments":{}}}' \
   '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gpu_status","arguments":{}}}' \
   '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"plugin_list","arguments":{}}}' \
-  | "$ABI_MCP" 2>>"$TRANSCRIPT")
+  | "$REPO_ROOT/mcp/launcher.sh" stdio 2>>"$TRANSCRIPT")
 mcp_rc=$?
 printf '%s\n' "$MCP_OUT" | tee -a "$TRANSCRIPT"
 log "[exit=$mcp_rc]"
