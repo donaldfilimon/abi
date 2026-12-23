@@ -1,10 +1,11 @@
 # Provable member erasure: encrypted member memory in WDBX, retention holds, and tombstones
 
-Status: **Draft, revision 3, not approved, not implemented.** Written 2026-09-29 from
+Status: **Revision 4. Approved on 2026-12-22 for the WDBX and ABI phases only (§10 phases 1 and
+2), as amended by §13. Phases 3 and 4 (abbey-bot) are not approved.** Written 2026-09-29 from
 Donald's decisions of 2026-09-29 (§1.2, §1.3, §1.4). Every Donald decision and its source is
-listed in §12. This is a written revision under constitution section 15. Nothing in it is
-implemented, and nothing is authorized for implementation until Donald's approval is recorded in
-§12 with a date. The build order in §10 is future work, written out in
+listed in §12. This is a written revision under constitution section 15. Where §13 and an earlier
+section disagree, §13 wins. What exists in code is recorded in the completion matrix, not here.
+The build order in §10 is future work, written out in
 `../plans/2026-09-29-plan-member-erasure.md`, not work that exists. Every claim about existing
 code cites a `file:line` read on 2026-09-29 at wdbx `e454103`, abi `eac7e7fb0`, abbey-bot
 `48af4bc`. Rules of this draft that Donald did not separately decide are §11.2. Items left out of
@@ -1303,9 +1304,10 @@ This is the only deferral list in this spec.
 
 ## 12. Approval record
 
-Status: **not approved and not implemented.** No implementation is authorized until Donald records
-approval of this document here, with a date. §11.2 is already the draft's rule set. §11.3 stays
-deferred. Each push still needs its own yes.
+Status: **approved in part on 2026-12-22.** Donald chose "ABI plus WDBX erasure" and then approved
+the plan "Finish ABI: all local work, plus member erasure in WDBX", which states that approving it
+approves this spec for its WDBX and ABI phases with the §13 amendments. §10 phases 3 and 4, the
+operator run and every push still need their own yes. §11.3 stays deferred.
 
 Decisions Donald made on 2026-09-29. Source for D1–D13: AskUserQuestion, 2026-09-29, as relayed
 to the session that wrote revision 3. D14's source is the note under the table.
@@ -1329,4 +1331,67 @@ to the session that wrote revision 3. D14's source is the note under the table.
 
 D1–D13 were relayed to the session that wrote revision 3. D14 was recorded at 2026-09-29 10:2x EDT in `~/tasks/goals.md` under Federate (AskUserQuestion, relayed by abbey-bot session b47e75a2).
 
-Approval of this document for implementation: **not yet given.**
+Approval of this document for implementation: **given 2026-12-22 for §10 phases 1 and 2 as amended
+by §13; not given for phases 3 and 4.**
+
+## 13. Amendments for implementation (2026-12-22)
+
+WDBX gained holds, revocation, deletion requests, retention expiry and garbage collection after
+revision 3 was written. These amendments fit the design to that code.
+
+| # | Amendment | Replaces |
+|---|---|---|
+| A1 | Holds use the existing WDBX hold index (`v3/episode/store/holds/`), not new ledger events. | §4.4, §4.7 |
+| A2 | Payloads and key wraps use ChaCha20-Poly1305. Key, nonce and tag stay 32, 12 and 16 bytes. | AES-256-GCM in §4.2 and §6.2 |
+| A3 | `ledger_compaction`, `memory_authority`, `migrates`, `SetFactAuthority` and `member rollback` are not built with these phases. | §4.5, §4.9, §7 |
+| A4 | The gateway refuses member writes and reads unless the platform supplies the required Keychain class. | §6.2, D8, D11 |
+| A5 | Garbage collection never removes an encrypted record or a member tombstone. | new |
+
+### 13.1 Holds (A1)
+
+A hold can name one record, one member key, or a whole guild. The member and guild forms name a
+domain-separated digest in the same index:
+
+```
+member target = SHA-256("wdbx-member-hold-v1" || 0x00 || guild_ref || 0x1f || member_key)
+guild target  = SHA-256("wdbx-guild-hold-v1" || 0x00 || guild_ref)
+```
+
+`host_operator` joins the hold authorities and ranks above every guild authority, so an operator
+can release an owner's hold and an owner cannot release an operator's (Q14). A guild that lists
+`authorized_principals` must list the operator too. `member_erasure` and a per-fact `forgets` of
+an encrypted record are refused while a covering hold is live.
+
+Two differences from D5 follow and are not hidden:
+
+- **Holds are checksummed, not signed.** Each line carries a SHA-256 over its own fields and the
+  authority that placed it. It is attributable, but the file's owner could rewrite it.
+- **Losing the hold file loses the holds.** The ledger does not rebuild them.
+
+The closed reasons are the existing `legal`, `investigation` and `user_request`. There is no case
+reference field.
+
+### 13.2 Deferred vocabulary (A3)
+
+Migration, cutover and compaction only make sense together with the abbey-bot phases. Until then the
+unsalted commitments described in §5.2 stay in existing ledgers, and no receipt may say otherwise.
+Records written with this vocabulary cannot be opened by an older build, as with episode signing.
+
+### 13.3 Keychain result (A4)
+
+Measured on 2026-12-22 on macOS 27.3 with an ad-hoc signed binary and a disposable item:
+
+| Keychain | Add with after-first-unlock, this-device-only | Class reported on read |
+|---|---|---|
+| Data protection | refused, `-34018` (a required entitlement is missing) | none |
+| Login (file based) | accepted | none: the requested class is not kept |
+
+So a build signed with a keychain access group is required. The gateway does not fall back to the
+login Keychain: without the class it answers `episode_keychain_unavailable`. Erasure still works,
+because it only deletes keys. Tests inject a key store. Locked-screen reads and backup exclusion
+stay unverified until a signed build exists, so no receipt mentions backups.
+
+### 13.4 Garbage collection (A5)
+
+An encrypted record whose keys are gone stays in the ledger, unreadable. Removing it would make the
+tombstone's derived record count and set digest impossible to recompute on replay.
