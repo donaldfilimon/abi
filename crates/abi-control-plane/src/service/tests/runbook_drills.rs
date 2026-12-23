@@ -425,8 +425,16 @@ async fn drill_graceful_shutdown_completes_inflight_health() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let handled = requests.clone();
+    let app = f.app.clone().layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            handled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            next.run(request)
+        },
+    ));
     let server = tokio::spawn(
-        axum::serve(listener, f.app.clone())
+        axum::serve(listener, app)
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
             })
@@ -456,6 +464,15 @@ async fn drill_graceful_shutdown_completes_inflight_health() {
         "server did not stop within 5 s of the signal"
     );
     finished.unwrap().unwrap().unwrap();
-    assert!(tokio::net::TcpStream::connect(address).await.is_err());
+    // The port is free again, so another process may already hold it. Only this
+    // server's own request count shows that it handles nothing more.
+    if let Ok(mut late) = tokio::net::TcpStream::connect(address).await {
+        let _ = late
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await;
+        let wait = std::time::Duration::from_millis(250);
+        let _ = tokio::time::timeout(wait, late.read(&mut buffer)).await;
+    }
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
     drop(stream);
 }
