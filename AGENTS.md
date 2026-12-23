@@ -22,13 +22,25 @@ sibling WDBX conformance, device features, benchmark regression, rustdoc and
 release builds. Read the script for exact steps. `CARGO_TARGET_DIR` isolates a
 build.
 
-Focused tests (`--lib` cannot reach a crate's `tests/` targets):
+Build and focused tests (`--lib` cannot reach a crate's `tests/` targets):
 
 ```sh
+./tools/cargo.sh build --locked -p abi-cli        # target/debug/abi; -p abi-mcp for the server
 ./tools/cargo.sh test --locked -p <crate> --lib -- <filter> < /dev/null
+./tools/cargo.sh test --locked -p abi-sea --lib -- --exact scorer::tests::sea_score_is_clamped < /dev/null
 ./tools/cargo.sh test --locked -p abi-cli --test golden < /dev/null
 ./tools/cargo.sh test --locked --manifest-path ../wdbx/Cargo.toml -p abi-wdbx --lib -- <filter> < /dev/null
 ```
+
+The gate does not run the control-plane browser client's tests. After editing
+`crates/abi-control-plane/web/`, also run:
+
+```sh
+node --test --test-concurrency=1 crates/abi-control-plane/web/tests/*.cjs
+```
+
+The `.mjs` files there are Bun fixtures launched by opt-in Rust tests, not
+standalone tests.
 
 Docs-only edits:
 `python3 -m unittest discover -s tools/tests -p 'test_docs*.py'` and
@@ -76,6 +88,24 @@ Docs-only edits:
 Also `contracts/`, `tests/golden/`, `tools/` (gates and `package/` unsigned
 builders and installer), `mcp/launcher.sh`, `tasks/` (ledgers; a docs policy
 test reads `tasks/todo.md`).
+
+**How a completion flows:** `abi-cli` and `abi-mcp` are parallel front ends over
+the same libraries, so a behaviour change usually needs both
+(`crates/abi-cli/src/complete.rs`, `crates/abi-mcp/src/ai_tools.rs`).
+
+- Plain completion: `abi-ai` routes and generates; the front end writes the
+  result to WDBX itself.
+- `complete --learn`, `improve` and `ai_learn` go through
+  `abi_sea::run_learn_loop`: recall evidence, augment the prompt, generate,
+  adapt router weights, persist. Generation sees the augmented prompt but
+  routing sees the raw input. A failed or vetoed audit blocks both the weight
+  update and the write. Report `adapted` and `persistence_status` separately.
+
+**Governed tools are a separate path:** `abi-agent-runtime` (contracts) →
+`abi-capability` (authorization) → `abi-agent-host` (execution).
+`abi-control-plane` uses it for relayed tools;
+`crates/abi-sea/src/composition.rs` separately joins it to WDBX. `abi agent`, `ai_run` and `ai_complete` do not run through
+this host, so do not describe them as governed by it.
 
 **Sibling substrate:** `abi-compute`, `abi-core`, `abi-foundation`,
 `abi-telemetry` and `abi-wdbx` come from the adjacent `../wdbx`; without it
