@@ -97,7 +97,7 @@ impl FileRelayOutbox {
             return Err(Error::Denied);
         }
         let out = Self { store, limits };
-        for entry in out.all()? {
+        for (entry, _) in out.entries_with_reservations()? {
             out.validate(&entry)?;
         }
         Ok(out)
@@ -125,20 +125,20 @@ impl FileRelayOutbox {
         })
         .transpose()
     }
-    fn all(&self) -> Result<Vec<OutboxEntry>> {
+    fn entries_with_reservations(&self) -> Result<Vec<(OutboxEntry, bool)>> {
         self.store.check()?;
         let mut q = self
             .store
             .db
-            .prepare("SELECT job FROM entries ORDER BY job LIMIT 257")?;
+            .prepare("SELECT job,reserved>0 FROM entries ORDER BY job LIMIT 257")?;
         let ids = q
-            .query_map([], |r| r.get::<_, String>(0))?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         if ids.len() > self.limits.retained_jobs {
             return Err(Error::Full);
         }
         ids.into_iter()
-            .map(|id| self.entry(&id)?.ok_or(Error::Denied))
+            .map(|(id, reserved)| Ok((self.entry(&id)?.ok_or(Error::Denied)?, reserved)))
             .collect()
     }
     /// Obtain an independent monotonic cancellation writer while execution owns the journal.
@@ -154,8 +154,9 @@ impl FileRelayOutbox {
     /// List unexpired retained encrypted jobs before fresh polling.
     pub fn entries(&self, now: i64) -> Result<Vec<OutboxEntry>> {
         Ok(self
-            .all()?
+            .entries_with_reservations()?
             .into_iter()
+            .map(|(entry, _)| entry)
             .filter(|e| !e.expired && e.policy.policy.until_unix_s > now)
             .collect())
     }
@@ -360,20 +361,26 @@ impl FileRelayOutbox {
     }
     /// Purge expired transport artifacts while retaining identity tombstones.
     pub fn expire(&mut self, now: i64) -> Result<()> {
-        for mut e in self.all()? {
-            if !e.expired && e.policy.policy.until_unix_s <= now {
-                e.packets.clear();
-                e.plaintext_digests.clear();
-                e.dispatch.submission.payload.ciphertext.clear();
-                e.dispatch.submission.payload.encapsulated_key.clear();
-                e.expired = true;
-                let id = e.dispatch.submission.binding.job_id.clone();
-                self.save(&id, &e)?;
+        for (mut e, reserved) in self.entries_with_reservations()? {
+            if e.policy.policy.until_unix_s > now || (e.expired && !reserved) {
+                continue;
+            }
+            let id = &e.dispatch.submission.binding.job_id;
+            if e.expired {
+                // Older writers could stop after saving the tombstone. Finish
+                // only the missing release, preserving the exact stored history.
                 self.store.write(|tx| {
-                    tx.execute("UPDATE entries SET reserved=0 WHERE job=?1", [&id])?;
+                    tx.execute("UPDATE entries SET reserved=0 WHERE job=?1", [id])?;
                     Ok(())
                 })?;
+                continue;
             }
+            e.packets.clear();
+            e.plaintext_digests.clear();
+            e.dispatch.submission.payload.ciphertext.clear();
+            e.dispatch.submission.payload.encapsulated_key.clear();
+            e.expired = true;
+            self.save(id, &e)?;
         }
         Ok(())
     }
@@ -382,8 +389,9 @@ impl FileRelayOutbox {
         let body = encode(entry)?;
         self.store.write(|tx| {
             tx.execute(
-                "UPDATE entries SET body=?1,checksum=?3 WHERE job=?2",
-                params![body, id, body_digest(&body)?],
+                "UPDATE entries SET body=?1,checksum=?3,
+                 reserved=CASE WHEN ?4 THEN 0 ELSE reserved END WHERE job=?2",
+                params![body, id, body_digest(&body)?, entry.expired],
             )?;
             Ok(())
         })

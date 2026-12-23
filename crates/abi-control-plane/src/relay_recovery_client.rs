@@ -194,6 +194,12 @@ impl RelayClient {
             return (runtime, Ok(reply.receipt));
         };
         let id = dispatch.submission.binding.job_id.clone();
+        // A new ID can conflict with a canonical request in worker history.
+        // Reject it before persisting a row that startup could never reconcile.
+        // The execution path still checks the recorded identity and permit.
+        if let Err(error) = runtime.runtime.recorded_dispatch(&dispatch) {
+            return (runtime, Err(error));
+        }
         if let Err(e) = runtime.outbox.prepare(&dispatch, &policy) {
             return (runtime, Err(e));
         }
@@ -307,7 +313,7 @@ impl RelayClient {
 /// Bounded exponential reconnect delay with OS-backed jitter; never retries inference.
 #[must_use]
 pub fn reconnect_delay(attempt: u32) -> Duration {
-    use rand::Rng as _;
+    use rand::RngExt as _;
     Duration::from_millis(
         (250u64.saturating_mul(1u64 << attempt.min(5))).min(5000)
             + rand::rng().random_range(0..=250),

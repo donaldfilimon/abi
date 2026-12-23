@@ -39,7 +39,11 @@ fn reject_overloaded(stream: &mut TcpStream, stop: &AtomicBool) -> io::Result<()
         MAX_REQUEST_SIZE,
     );
     stream.set_write_timeout(Some(OVERLOAD_WRITE_TIMEOUT))?;
-    write_all(stream, OVERLOADED)
+    write_all(stream, OVERLOADED)?;
+    // Send a clean TCP FIN before dropping the socket so clients receive the
+    // 503 response instead of a macOS RST if request bytes arrive concurrently.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    Ok(())
 }
 
 pub(super) fn serve_studio_loop(

@@ -10,14 +10,20 @@ use std::path::Path;
 use support::{Result, now, read_private};
 #[tokio::main]
 async fn main() {
-    if run().await.is_err() {
+    let Ok((client, runtime)) = start() else {
         eprintln!(
             "Worker refused startup; check enrollment, expiry and private history. No state was reset."
         );
         std::process::exit(1);
+    };
+    if Box::pin(run(client, runtime)).await.is_err() {
+        eprintln!(
+            "Worker stopped during relay or recovery. Keep both journals, inspect job status and enrollment, and verify that jobs use prepare-durable."
+        );
+        std::process::exit(1);
     }
 }
-async fn run() -> Result<()> {
+fn start() -> Result<(RelayClient, DurableRelayRuntime<FileControlStore>)> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.is_empty()
         || args.len() > 4
@@ -66,18 +72,28 @@ async fn run() -> Result<()> {
     } else {
         FileRelayOutbox::open(&outbox_path, OutboxLimits::default())?
     };
-    let mut runtime = DurableRelayRuntime::new(runtime, outbox)?;
-    let mut attempt = 0u32;
+    let runtime = DurableRelayRuntime::new(runtime, outbox)?;
     let client = RelayClient::new(
         cert,
         key,
         args.iter().any(|a| a == "--loopback-development"),
     )?;
+    Ok((client, runtime))
+}
+async fn run(
+    client: RelayClient,
+    mut runtime: DurableRelayRuntime<FileControlStore>,
+) -> Result<()> {
+    let mut attempt = 0u32;
     let provider = std::sync::Arc::new(abi_agent_runtime::EchoProvider::new());
+    // Keep one listener alive across the poll and its reconnect delay. A
+    // signal sent while the worker is idle must not wait for a second Ctrl-C.
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
     println!("Outbound local-echo-v1 worker ready; this probe is not a trained assistant model.");
     loop {
         tokio::select! {
-            _=tokio::signal::ctrl_c()=>break,
+            _ = &mut shutdown => break,
             result=client.run_durable_once(runtime,provider.clone())=>{runtime=result.0;match result.1 {
                 Ok(Some(receipt))=>{attempt=0;println!("job={} state={}",receipt.binding.job_id,receipt.state);},
                 Ok(None)=>{attempt=0;},
@@ -85,12 +101,15 @@ async fn run() -> Result<()> {
                 Err(_)=>return Err("Worker refused recovery; retain both journals for inspection.".into()),
             }}
         }
-        tokio::time::sleep(if attempt == 0 {
+        let delay = if attempt == 0 {
             std::time::Duration::from_secs(2)
         } else {
             reconnect_delay(attempt - 1)
-        })
-        .await;
+        };
+        tokio::select! {
+            _ = &mut shutdown => break,
+            () = tokio::time::sleep(delay) => {}
+        }
     }
     Ok(())
 }

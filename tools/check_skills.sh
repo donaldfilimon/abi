@@ -38,7 +38,7 @@ if [ "$#" -ge 1 ] && [ -n "${1:-}" ]; then
   check_one "$1"
 else
   for d in "$DIR"/*/; do
-    n=$(basename "$d"); [ "$n" = "sync-clis" ] && continue
+    n=$(basename "$d")
     [ -d "$d" ] && check_one "$n"
   done
 fi

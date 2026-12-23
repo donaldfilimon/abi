@@ -6,6 +6,7 @@ use std::{cell::RefCell, path::PathBuf};
 struct State {
     preview: Option<LocalApprovalPreview>,
     decision: Option<ExactApproval>,
+    expired: bool,
     intents: Vec<Digest>,
     terminal: Vec<(Digest, TerminalOutcome)>,
 }
@@ -19,6 +20,13 @@ impl Local {
         Self {
             path,
             state: RefCell::new(State::default()),
+        }
+    }
+    pub(super) fn reopen(path: PathBuf) -> Self {
+        let state = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        Self {
+            path,
+            state: RefCell::new(state),
         }
     }
     fn save(&self) -> Result<(), LifecycleError> {
@@ -52,7 +60,9 @@ impl LocalApprovalStore for Local {
             return Err(LifecycleError::InvalidState);
         }
         s.preview = Some(p.clone());
-        let state = if s.decision.is_some() {
+        let state = if s.expired {
+            LocalApprovalState::Expired
+        } else if s.decision.is_some() {
             LocalApprovalState::Approved
         } else {
             LocalApprovalState::Pending
@@ -74,7 +84,11 @@ impl LocalApprovalStore for Local {
         now: u64,
     ) -> Result<LocalApprovalStatus, LifecycleError> {
         let p = self.preview();
-        if !approved || p.request.call_id != call || p.digest() != digest || now >= p.expires_at_ms
+        if !approved
+            || self.state.borrow().expired
+            || p.request.call_id != call
+            || p.digest() != digest
+            || now >= p.expires_at_ms
         {
             return Err(LifecycleError::InvalidState);
         }
@@ -108,8 +122,17 @@ impl LocalApprovalStore for Local {
         now: u64,
     ) -> Result<Option<ExactApproval>, LifecycleError> {
         let p = self.preview();
-        if p.request.call_id != call || p.digest() != digest || now >= p.expires_at_ms {
+        if p.request.call_id != call || p.digest() != digest {
             return Err(LifecycleError::InvalidState);
+        }
+        // Abbey's local authority durably expires a pending or approved decision
+        // during this lookup, after request_local_approval returned its snapshot.
+        if now >= p.expires_at_ms {
+            let mut s = self.state.borrow_mut();
+            s.expired = true;
+            s.decision = None;
+            drop(s);
+            self.save()?;
         }
         Ok(self.state.borrow().decision.clone())
     }

@@ -4,9 +4,9 @@
 
 # Zig comptime on master
 
-Ground truth for this file: the toolchain at `/Users/donaldfilimon/.zvm/bin/zig`,
+Ground truth for this file: the toolchain at `~/.zvm/bin/zig`,
 version `0.17.0-dev.2018+ab30a0b9a`, its stdlib at
-`/Users/donaldfilimon/.zvm/master/lib/std/`, and its shipped
+`~/.zvm/master/lib/std/`, and its shipped
 `doc/langref.html` (same version stamp). Every runnable snippet below was
 compiled and passes with `zig test` against that toolchain. Signature listings
 and quoted `lang.zig` excerpts are reference, not programs, and the failure
@@ -16,7 +16,7 @@ Verify anything you add:
 
 ```sh
 mkdir -p /private/tmp/zig-comptime-scratch && cd /private/tmp/zig-comptime-scratch
-/Users/donaldfilimon/.zvm/bin/zig test snippet.zig
+~/.zvm/bin/zig test snippet.zig
 ```
 
 Zig analysis is lazy. An unreferenced `fn` or type is never checked, so a

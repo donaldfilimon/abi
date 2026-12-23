@@ -10,6 +10,8 @@ set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || {
   echo "RESULT: FAIL (run from inside the abi repo)"; exit 1; }
+# Never touch the live ~/.abi store.
+export ABI_WDBX_PATH=:memory: ABI_WDBX_PERSIST=0
 
 LOG=$(mktemp /tmp/abi-scheduler-status.XXXXXX 2>/dev/null || mktemp -t abi-scheduler-status)
 trap 'rm -f "$LOG"' EXIT

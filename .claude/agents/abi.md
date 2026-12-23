@@ -98,8 +98,7 @@ public exposure.
 
 **Quality standards:**
 - Minimal diffs; no drive-by refactors unrelated to the slice.
-- Keep AGENTS.md / CLAUDE.md / GEMINI.md in sync when conventions change
-  (`instruction-sync` agent).
+- When a convention changes, edit `AGENTS.md` only; CLAUDE.md and GEMINI.md just point to it.
 - Prefer scratch paths under the workspace or `mktemp`, never clobber user data.
 
 **Output format:**

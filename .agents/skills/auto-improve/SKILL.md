@@ -29,7 +29,7 @@ ABI_WDBX_PATH=target/skill-scratch/wdbx target/debug/abi improve --apply "plan n
 
 ## abbey — `abbey learn improve [n] [--apply]`
 
-Run from `~/dev/active/abbey`. It reads the last `n` route records (default 20),
+Run the `abbey` CLI from `~/sources/repos/abbey`. It reads the last `n` route records (default 20),
 the memory `reflect` report, and `train_candidate` curation counts.
 
 - Output rows tagged `[auto]` are applied by `--apply`. Today the only auto step

@@ -77,16 +77,24 @@ separate work.
   token, for example from
   `printf %s "$TOKEN" | shasum -a 256`. Requests without
   `Authorization: Bearer <token>`, or with the wrong token, get `401`. The
-  `200` body holds only fixed keys and integers: accounts, active sessions,
-  active/revoked nodes, pending pairings, relay jobs by state, audit events by
-  kind over the configured audit window, and `auth_denied_total`, a process-local
-  count of `401` responses since start. Job states and audit kinds outside the
-  closed internal lists count as `other`.
+  `200` body holds only fixed keys and integers. The `metrics` object counts
+  accounts, active sessions, active and revoked nodes, pending pairings,
+  relay jobs by state and audit events by kind over the configured window.
+  Unknown states and event kinds count as `other`.
+- `auth_denied_total` counts HTTP 401 responses. `rate_limited_total` counts
+  HTTP 429 responses across the service, including full queues. Both start
+  at zero on startup. A 429 alone does not identify the exhausted resource.
+- `relay_resources` reports retained `job_records` against `job_record_limit`
+  and `ciphertext_bytes` against `ciphertext_limit_bytes`. The latter counts
+  the sealed submissions, frames and results used by the relay's admission
+  check, including encapsulated key bytes. It excludes process overhead and
+  disk usage. Reading the snapshot does not advance relay state.
 - `"audit_window_secs"` (positive integer, default `86400`) sets the audit
   retention window used by the live metrics route. Older audit rows are excluded.
-- `abi-control-plane metrics DATABASE ORIGIN [WINDOW_SECS]` prints the same
-  snapshot offline through `OperatorMetrics::export_json`, without
-  `auth_denied_total`. Omit `WINDOW_SECS` to use one day.
+- `abi-control-plane metrics DATABASE ORIGIN [WINDOW_SECS]` prints only
+  the stored `metrics` object through `OperatorMetrics::export_json`.
+  HTTP counters and `relay_resources` are live-only. Omit `WINDOW_SECS`
+  to use one day.
 
 Local content-free alerting evaluates the same aggregates through
 `evaluate_alerts` / `export_alerts_json` (fixed codes such as
@@ -215,6 +223,46 @@ quality, general governed platform adapters or public deployment. The inference 
 actual local TCP requests, two verified mock-issuer tenants, separate worker
 histories, local deterministic providers and separately encrypted client results.
 
+### Installed Mac onboarding check
+
+On Apple silicon with Bun WebView, use a fresh private install prefix and
+the [unsigned package installer](../../tools/package/install.sh). Run from
+the repository root with the same Cargo target for the examples and tests.
+The prefix must already contain the trusted package under `current`.
+
+```sh
+crew run "$TAG" -- ./tools/cargo.sh build --locked -p abi-control-plane --examples
+crew run "$TAG" -- env TEST_ABI_INSTALL_PREFIX="$prefix" \
+  ./tools/cargo.sh test --locked -p abi-control-plane --lib -- --ignored --exact \
+  service::tests::installed_ui::installed_authority_onboarding --nocapture < /dev/null
+```
+
+The check matches the installed control-plane binary to its manifest and
+starts it with a new private database and the test issuer. It gives WebKit
+a disposable `--profile`. The separately built `enroll`, `relay_worker` and
+`relay_job` examples exercise both local pairing decisions, queued
+cancellation, v1 refusal and the [v2 delivery workflow](RELAY.md#local-workflow).
+The client verifies and acknowledges output after worker shutdown. The
+test reopens the account, observes refusal of a duplicate under a new job
+ID, compares the recovered encrypted packets, submits a different request
+and checks that revocation blocks further submissions.
+
+The 2026-12-20 UTC local run used the unsigned Apple-silicon package from
+`8d4ccbe`, archive SHA-256
+`1d6b48e98cffb566065f4b751c55bea8df6146eec9e3492f9f442c7cea814fe3`.
+The installed authority matched manifest SHA-256
+`d05ba803458699f63ffbba7b78f509a8ab25189c1e44ebce0a35952a24a1c282`.
+The worker came from the checkout with the duplicate-request and shutdown
+fixes. Both completed responses were verified after interrupting that worker
+before local import. The browser used its own authenticated delivery API
+to read each page without a system download dialog.
+
+The synthetic identity and echo provider cover one local enrollment and
+delivery path. C33 still needs the original model, governed recall and tool
+approval in an integrated installation. The check uses no live identity
+account, external provider or operating-system permission.
+
+### Other recovery checks
 
 The recovery continuation adds real local worker/authority child-process
 kill/restart and committed-response-loss acceptance, a durable provider invocation

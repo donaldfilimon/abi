@@ -9,7 +9,6 @@
 //! and blends with keyword routing via `--soul-alpha` (default 0.5).
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::Path;
 
 use abi_ai::{PointNeuralNetwork, SoulLayout, complete, models, route_with_soul};
@@ -17,7 +16,7 @@ use abi_connectors::{
     Client, ConnectorConfig, DefaultTransport, Provider, fm_available, fm_bridge_linked,
     fm_complete_live, fm_config, is_local_bridge_model, local_bridge_complete,
     local_bridge_complete_stream, local_bridge_endpoint, local_bridge_extract, local_bridge_health,
-    parse_stream,
+    sse::completion_text,
 };
 use abi_foundation::credentials::{self, CredentialField};
 use abi_sea::{LearnLoopConfig, LearnPersistenceStatus, run_learn_loop};
@@ -148,13 +147,7 @@ fn run_learn(input: &str, model: &str) -> Outcome {
         learn: Some((
             learned.evidence_count,
             learned.adapted,
-            match learned.persistence_status {
-                LearnPersistenceStatus::Committed => "persistence+adaptation+recall",
-                LearnPersistenceStatus::AuditRejected | LearnPersistenceStatus::Disabled => {
-                    "adaptation-only"
-                }
-                LearnPersistenceStatus::OutcomeUnknown => "adaptation-only+write-unknown",
-            },
+            learned.persistence_status,
         )),
         kv: after.kv_entries.saturating_sub(before.kv_entries),
         vectors: after.vectors.saturating_sub(before.vectors),
@@ -234,16 +227,11 @@ fn run_live_complete(input: &str, model: &str, stream: bool) -> Outcome {
         );
     }
 
-    let creds = match credentials::load() {
-        Ok(c) => c,
-        Err(err) => {
-            return Outcome::stderr(
-                format!(
-                    "error: failed to load credentials ({err}); run `abi auth signin anthropic`\n"
-                ),
-                2,
-            );
-        }
+    let Ok(creds) = credentials::load() else {
+        return Outcome::stderr(
+            "error: failed to load credentials. Run `abi auth signin anthropic`\n".into(),
+            2,
+        );
     };
     let Some(secret) = creds.get(CredentialField::ANTHROPIC_API_KEY) else {
         return Outcome::stderr(
@@ -254,67 +242,89 @@ fn run_live_complete(input: &str, model: &str, stream: bool) -> Outcome {
 
     let config = ConnectorConfig::new(secret.expose(), "https://api.anthropic.com").live();
     let client = Client::new(Provider::Anthropic, config);
-    let transport = DefaultTransport::new();
+    request_live(&client, &DefaultTransport::new(), input, model, stream)
+}
 
-    if stream {
-        let resp = match client.complete_stream_live(&transport, model, input) {
-            Ok(r) => r,
-            Err(err) => {
-                return Outcome::stderr(format!("error: anthropic live stream failed: {err}\n"), 1);
-            }
-        };
-        let mut stdout = std::io::stdout();
-        let mut captured = String::new();
-        let full = match parse_stream(&resp.body, |chunk| {
-            if !chunk.delta.is_empty() {
-                let _ = write!(stdout, "{}", chunk.delta);
-                let _ = stdout.flush();
-                captured.push_str(&chunk.delta);
-            }
-            Ok(())
-        }) {
-            Ok(full) => full,
-            Err(err) => {
-                return Outcome::stderr(
-                    format!("error: anthropic live stream parse failed: {err}\n"),
-                    1,
-                );
-            }
-        };
-        let _ = writeln!(stdout);
-        let footer = format!("model={model} provider=anthropic transport=live stream=sse\n");
-        let _ = write!(stdout, "{footer}");
-        let _ = stdout.flush();
-        let mut out = if full.is_empty() { captured } else { full };
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&footer);
-        return Outcome {
-            stdout: out,
-            stderr: String::new(),
-            exit_code: 0,
-        };
+// Check decoded values as well as the raw output. JSON escapes can split
+// a credential even when the provider echoed it in one field.
+fn echoes_secret(value: &serde_json::Value, secret: &str) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text.contains(secret),
+        Value::Array(items) => items.iter().any(|item| echoes_secret(item, secret)),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(name, item)| name.contains(secret) || echoes_secret(item, secret)),
+        _ => false,
     }
+}
 
-    let resp = match client.complete_live(&transport, model, input) {
-        Ok(r) => r,
+fn request_live(
+    client: &Client,
+    transport: &dyn abi_connectors::Transport,
+    input: &str,
+    model: &str,
+    stream: bool,
+) -> Outcome {
+    let response = if stream {
+        client.complete_stream_live(transport, model, input)
+    } else {
+        client.complete_live(transport, model, input)
+    };
+    let resp = match response {
+        Ok(resp) => resp,
         Err(err) => {
-            return Outcome::stderr(format!("error: anthropic live request failed: {err}\n"), 1);
+            let action = if stream { "stream" } else { "request" };
+            return Outcome::stderr(format!("error: anthropic live {action} failed: {err}\n"), 1);
         }
     };
-    let ok = (200..300).contains(&resp.status);
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "model={model} provider=anthropic transport=live status={}",
-        resp.status
-    );
-    let _ = writeln!(out, "{}", resp.body);
+    // The HTTP transport has already buffered the response. Validate it before
+    // exposing any bytes. The CLI entrypoint writes the returned Outcome once.
+    let invalid = || Outcome::stderr("error: invalid anthropic live response\n".into(), 1);
+    let stdout = if stream {
+        let Ok(mut full) = completion_text(&resp.body) else {
+            return invalid();
+        };
+        if !full.ends_with('\n') {
+            full.push('\n');
+        }
+        let _ = writeln!(
+            full,
+            "model={model} provider=anthropic transport=live stream=sse"
+        );
+        full
+    } else {
+        let Ok(body) = resp.json() else {
+            return invalid();
+        };
+        let Some(blocks) = body["content"].as_array() else {
+            return invalid();
+        };
+        if blocks.is_empty()
+            || blocks.iter().any(|block| match block["type"].as_str() {
+                Some("text") => !block["text"].is_string(),
+                Some(kind) => kind.trim().is_empty(),
+                None => true,
+            })
+            || !body["error"].is_null()
+            || body["type"] == "error"
+            || echoes_secret(&body, &client.config().api_key)
+        {
+            return invalid();
+        }
+        format!(
+            "model={model} provider=anthropic transport=live status={}\n{}\n",
+            resp.status, resp.body
+        )
+    };
+    // Check the combined text so a value split across deltas cannot leak.
+    if stdout.contains(&client.config().api_key) {
+        return invalid();
+    }
     Outcome {
-        stdout: out,
+        stdout,
         stderr: String::new(),
-        exit_code: u8::from(!ok),
+        exit_code: 0,
     }
 }
 
@@ -322,70 +332,45 @@ fn run_local_bridge(input: &str, model: &str, stream: bool) -> Outcome {
     let transport = DefaultTransport::new();
     let endpoint = local_bridge_endpoint(model, None);
     if !local_bridge_health(&transport, &endpoint) {
-        eprintln!(
-            "warning: local inference server not reachable at {endpoint}; falling back to in-process router"
+        let mut outcome = run_local(input, model);
+        outcome.stderr.insert_str(
+            0,
+            "warning: local inference endpoint unavailable or not loopback. Falling back to in-process router\n",
         );
-        return run_local(input, model);
+        return outcome;
     }
-    if stream {
-        let resp = match local_bridge_complete_stream(&transport, model, input, None) {
-            Ok(r) => r,
-            Err(err) => {
-                eprintln!(
-                    "warning: local bridge stream failed ({err}); falling back to in-process router"
-                );
-                return run_local(input, model);
-            }
-        };
-        let mut stdout = std::io::stdout();
-        let mut full = String::new();
-        if let Err(err) = parse_stream(&resp.body, |chunk| {
-            if !chunk.delta.is_empty() {
-                let _ = write!(stdout, "{}", chunk.delta);
-                let _ = stdout.flush();
-                full.push_str(&chunk.delta);
-            }
-            Ok(())
-        }) {
-            eprintln!(
-                "warning: local bridge stream parse failed ({err}); falling back to in-process router"
-            );
-            return run_local(input, model);
-        }
-        let _ = writeln!(stdout);
-        let footer = format!("[model={model} | bridge={endpoint} | local=true | stream=sse]\n");
-        let _ = write!(stdout, "{footer}");
-        if !full.ends_with('\n') {
-            full.push('\n');
-        }
-        full.push_str(&footer);
-        return Outcome {
-            stdout: full,
-            stderr: String::new(),
-            exit_code: 0,
-        };
-    }
-    let resp = match local_bridge_complete(&transport, model, input, None) {
-        Ok(r) => r,
+    // Keep both requests on the same verified endpoint. Omit private path
+    // and query data from the output footer.
+    let origin = endpoint
+        .split_once("://")
+        .map_or("local", |(scheme, rest)| {
+            &endpoint[..scheme.len() + 3 + rest.find(['/', '?', '#']).unwrap_or(rest.len())]
+        });
+    // Once dispatched, never replay the prompt or substitute an offline answer.
+    let result = if stream {
+        local_bridge_complete_stream(&transport, model, input, Some(&endpoint))
+            .and_then(|response| completion_text(&response.body))
+    } else {
+        local_bridge_complete(&transport, model, input, Some(&endpoint))
+            .and_then(|response| local_bridge_extract(&response.body))
+    };
+    let mut stdout = match result {
+        Ok(text) => text,
         Err(err) => {
-            // Health can be a false positive (e.g. unrelated /health on :8080).
-            eprintln!(
-                "warning: local bridge request failed ({err}); falling back to in-process router"
-            );
-            return run_local(input, model);
+            let action = if stream { "stream" } else { "request" };
+            return Outcome::stderr(format!("error: local bridge {action} failed: {err}\n"), 1);
         }
     };
-    let text = match local_bridge_extract(&resp.body) {
-        Ok(t) => t,
-        Err(err) => {
-            eprintln!(
-                "warning: local bridge response unusable ({err}); falling back to in-process router"
-            );
-            return run_local(input, model);
-        }
-    };
+    if !stdout.ends_with('\n') {
+        stdout.push('\n');
+    }
+    let mode = if stream { " | stream=sse" } else { "" };
+    let _ = writeln!(
+        stdout,
+        "[model={model} | bridge={origin} | local=true{mode}]"
+    );
     Outcome {
-        stdout: format!("{text}\n[model={model} | bridge={endpoint} | local=true]\n"),
+        stdout,
         stderr: String::new(),
         exit_code: 0,
     }
@@ -943,3 +928,6 @@ mod tests {
 #[cfg(test)]
 #[path = "complete/learning_tests.rs"]
 mod learning_tests;
+
+#[cfg(test)]
+mod live_tests;

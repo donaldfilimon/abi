@@ -1,12 +1,13 @@
 ---
 name: zig
-description: Start here for any Zig work on this Mac. Routes to the eleven zig-* skills covering the toolchain, types, errors, memory, comptime, builtins, the standard library, the std.Io rewrite, the build system, testing, and C interop. Load this before writing Zig from memory, because the installed toolchain is master and has removed constructs that every tutorial and every model still teaches.
+description: Start here for any Zig work on this Mac. Lists constructs the master toolchain removed and routes to the global zig-* skills for the build system, testing, C interop, cross-compiling and debugging. Load this before writing Zig from memory, because the installed toolchain is master and has removed constructs that every tutorial and every model still teaches.
 ---
 
 # Zig on this Mac
 
-The installed toolchain is **master**, not a release: `0.18.0-dev.120+9fe22a29b`
-through zvm at `/Users/donaldfilimon/.zvm/bin/zig`. Measured 2026-10-10.
+The installed toolchain is a **master** build managed by zvm, not a release. Run
+`zig version`, and read the project's `build.zig.zon` pin. The table below was measured
+on `0.18.0-dev.120`; recompile a line before relying on it.
 
 ## Read this before writing a line of Zig
 
@@ -40,33 +41,14 @@ evidence a construct is current. The langref ships with the toolchain and its
 version stamp matches `zig version` exactly. Read both.
 
 Never answer a Zig question from memory. Read
-`/Users/donaldfilimon/.zvm/master/lib/std/`, then compile the answer in
-`/private/tmp`.
+`lib/std/` beside the active toolchain (`zig env` prints it), then compile the answer in
+a scratch folder.
 
 ## Where to go
 
-- **[[zig-toolchain]]** first for anything environmental: which zig is active,
-  the dangling `~/.zvm/current` symlink, the second zig on PATH, where the
-  langref and stdlib source live, scratch-path rules.
-- **[[zig-types]]** for the type system: pointers, slices, sentinels, optionals,
-  error unions, structs, enums, unions, vectors, coercion, casting.
-- **[[zig-errors]]** for error sets, `try`, `catch`, `errdefer`, error return
-  traces, and when to use `unreachable` or `assert` instead of an error.
-- **[[zig-memory]]** for allocators, ownership discipline, alignment, and the
-  leak-checked test pattern.
-- **[[zig-comptime]]** for generics, `inline`, `@TypeOf`, `@typeInfo`,
-  reflection, and the comptime failure modes.
-- **[[zig-builtins]]** for the `@`-builtin reference: 128 recognized, 126 usable.
-- **[[zig-std]]** for the standard library map: containers, `fmt`, `mem`, `json`,
-  `http`, `crypto`, `math`, `sort`, threads, time.
-- **[[zig-io]]** for the `std.Io` rewrite: readers, writers, buffering, printing
-  to stdout, and async under `Io.Threaded`. **The most-changed surface; go here
-  before any I/O or concurrency work.**
-- **[[zig-build]]** for `build.zig`, `build.zig.zon`, modules, steps,
-  dependencies, and cross-compilation.
-- **[[zig-testing]]** for test blocks, filters, `std.testing`, and fuzzing.
-- **[[zig-c-interop]]** for `extern`, `export`, the C ABI, linking, and using
-  `zig cc` as a cross compiler.
+Global skills, loaded by name: `zig-build-system`, `zig-testing`, `zig-cinterop`,
+`zig-cross`, `zig-debugging`. For anything else, read the standard library source and
+the langref that ship with the toolchain.
 
 ## False greens seen on this toolchain
 
@@ -78,14 +60,6 @@ status, not the command's, which has manufactured false green claims here before
 
 ## Projects using Zig here
 
-Zig trees pin `minimum_zig_version = "0.18.0-dev.120+9fe22a29b"` (verified
-2026-10-10): `~/dev/active/baseos`, `~/dev/active/cell-lang`, `~/dev/active/Gama`,
-`~/dev/active/golive`, `~/dev/active/Quesar`.
-`~/dev/active/cell-lang` is the Cell language compiler; read its `AGENTS.md`
-first, and always build it with `-Dswift=false`.
-
-`-Dswift=false` is cell-lang's flag, not a universal one. `~/dev/active/Gama`'s
-current `build.zig` rejects it (`error: invalid option: "swift"`; the accepted
-options are `target`, `cpu`, `ofmt`, `dynamic-linker`, `optimize`, `mlir-opt`),
-so the older written instructions for Gama are stale. Read each project's
-`build.zig` option list before passing any `-D` flag.
+`~/sources/repos/baseos` and `~/sources/repos/cell-lang`. Read each one's `AGENTS.md`
+and `build.zig` options before passing a `-D` flag; `-Dswift=false` belongs to
+cell-lang only.

@@ -79,6 +79,45 @@ fn process_harness_honors_an_isolated_store_override() {
     assert_eq!(stats.blocks, 1);
 }
 
+#[test]
+fn learning_veto_reports_no_adaptation_and_leaves_only_the_accepted_turn() {
+    let store = IsolatedStore::new("abi-cli-learning-veto");
+    let store_path = store.path().to_str().expect("UTF-8 temporary store");
+    let learn = |prompt: &str| {
+        let output = spawn(
+            &["complete", "--learn", "--", prompt],
+            &[("ABI_WDBX_PATH", store_path), ("ABI_WDBX_PERSIST", "1")],
+        );
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).expect("UTF-8 completion")
+    };
+
+    let accepted = learn("Abbey, share a sample note");
+    let first = accepted.lines().next().expect("accepted metadata");
+    assert!(first.contains(" persisted=true learn=true evidence_count=0 adapted=true "));
+    assert!(first.contains(" self_learn_cycle=persistence+adaptation+recall "));
+
+    let rejected = learn("this will cause harm");
+    let mut lines = rejected.lines();
+    let first = lines.next().expect("rejected metadata");
+    assert!(
+        first.contains(
+            " audit_vetoed=true persisted=false learn=true evidence_count=1 adapted=false "
+        )
+    );
+    assert!(first.contains(" self_learn_cycle=audit-rejected "));
+    assert_eq!(lines.next(), Some("wdbx kv_entries=0 vectors=0 blocks=0"));
+    assert_eq!(
+        lines.next(),
+        Some("wdbx_status=audit rejected; learning write skipped")
+    );
+
+    let reopened = abi_wdbx::VersionedStore::open(abi_wdbx::StorePaths::new(store.path()))
+        .expect("reopen after learning veto");
+    assert_eq!(reopened.stats().blocks, 1);
+    assert_eq!(reopened.stats().vectors, 2);
+}
+
 fn run(arguments: &[&str]) -> Output {
     spawn(arguments, &[])
 }

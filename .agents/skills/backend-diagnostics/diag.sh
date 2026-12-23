@@ -8,6 +8,8 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
+# Never touch the live ~/.abi store.
+export ABI_WDBX_PATH=:memory: ABI_WDBX_PERSIST=0
 ABI="$REPO_ROOT/target/debug/abi"
 fail=0
 say() { printf '\n=== %s ===\n' "$*"; }
@@ -20,7 +22,7 @@ say "build cli"
 [ -x "$ABI" ] || { echo "[FAIL] no binary"; exit 1; }
 
 check "backends report"  "Compute Backends:"    "$ABI" backends
-check "compute matrix"   "compute backends"    "$ABI" wdbx compute info
+check "compute matrix"   "compute capability evidence" "$ABI" wdbx compute info
 check "gpu info"         "gpu backend="         "$ABI" wdbx gpu info
 
 say "summary"; echo "failed: $fail"

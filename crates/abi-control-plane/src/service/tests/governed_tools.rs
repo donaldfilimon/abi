@@ -331,6 +331,74 @@ fn refresh_at(
     }
 }
 #[tokio::test]
+async fn governed_tool_reports_durable_expiry_on_first_inspection_after_reopen() {
+    for approved in [false, true] {
+        let f = fixture().await;
+        let mut c = case(&f);
+        let ms = u64::try_from(c.dispatch.submission.binding.submitted_at).unwrap() * 1000;
+        let (sources, registration, mut facts) = governance(&c.cert, ms);
+        let path = f.dir.path().join("approval.json");
+        let worker = f.dir.path().join("tool-worker.log");
+        let before = std::fs::read(&worker).unwrap();
+        let mut executor = FileAdapter {
+            path: f.dir.path().join("effect.txt"),
+            effects: 0,
+            invocations: 0,
+        };
+        let mut inspect = |at: u64, approvals: &mut Local| {
+            let mut fresh = refresh_at(&f, &c, i64::try_from(at / 1000).unwrap());
+            let result = c.runtime.execute_governed(
+                &c.dispatch,
+                &c.policy,
+                &mut crate::GovernedToolContext {
+                    user_id: "local-user",
+                    resource: "scratch/effect.txt",
+                    expected_effects: &["Create effect.txt".into()],
+                    sources: &sources,
+                    registration: registration.clone(),
+                    facts: &mut facts,
+                    approvals,
+                    executor: &mut executor,
+                    clock: &FixedClock::new(at),
+                    refresh: &mut fresh,
+                },
+                &CancellationToken::new(),
+            );
+            match result.unwrap() {
+                crate::GovernedToolOutcome::Pending(status) => status,
+                other => panic!("unexpected admission: {other:?}"),
+            }
+        };
+        let mut approvals = Local::new(path.clone());
+        let pending = inspect(ms, &mut approvals);
+        assert_eq!(pending.state, LocalApprovalState::Pending);
+        let expiry = approvals.preview().expires_at_ms;
+        assert_eq!(expiry, ms + 1000);
+        if approved {
+            approvals
+                .decide_local_approval(
+                    &pending.call_id,
+                    pending.preview_digest,
+                    "yes",
+                    true,
+                    expiry - 1,
+                )
+                .unwrap();
+        }
+        drop(approvals);
+        for at in [expiry, expiry + 1] {
+            let status = inspect(at, &mut Local::reopen(path.clone()));
+            assert_eq!(status.call_id, pending.call_id);
+            assert_eq!(status.preview_digest, pending.preview_digest);
+            assert_eq!(status.state, LocalApprovalState::Expired);
+        }
+        assert_eq!(std::fs::read(worker).unwrap(), before);
+        assert_eq!(executor.invocations, 0);
+        assert!(!executor.path.exists());
+    }
+}
+
+#[tokio::test]
 async fn governed_tool_pending_approval_then_creates_scratch_file_once() {
     let f = fixture().await;
     let mut c = case(&f);

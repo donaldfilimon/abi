@@ -86,7 +86,8 @@ pub use soul::{SoulError, SoulLayout, SoulRecord};
 pub use training::{
     DatasetFormat, DatasetSpec, DatasetSummary, TrainingConfig, TrainingError, TrainingResult,
     apply_store_persistence, parse_agent_profile, profile_embedding, train_inspect,
-    training_store_key, training_store_value, training_vectors, validate_training_config,
+    train_inspect_confined, training_data_root, training_store_key, training_store_value,
+    training_vectors, validate_training_config,
 };
 
 /// Generate `profile`'s response to `input`.

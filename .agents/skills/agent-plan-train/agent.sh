@@ -8,6 +8,10 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
+# Training records persist, so use a scratch store, never the live ~/.abi one.
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/abi-agent-skill.XXXXXX")
+trap 'rm -rf -- "$SCRATCH"' EXIT
+export ABI_WDBX_PATH="$SCRATCH/store"
 ABI="$REPO_ROOT/target/debug/abi"
 PLAN="${1:-summarize the scheduler status}"
 PROFILE="${2:-abbey}"
@@ -31,7 +35,7 @@ say "abi agent train $PROFILE"
 out=$("$ABI" agent train "$PROFILE" 2>&1); rc=$?
 printf '%s\n' "$out"
 [ "$rc" -eq 0 ] || { echo "[FAIL] agent train exit $rc"; fail=$((fail+1)); }
-markers "$out" "training executed via scheduler" "recorded in wdbx"
+markers "$out" "training executed via scheduler" "wdbx record(s)"
 
 say "abi agent multi"
 out=$("$ABI" agent multi "skill multi smoke" 2>&1); rc=$?

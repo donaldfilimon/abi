@@ -53,105 +53,132 @@ pub fn parse_stream<F>(body: &str, mut on_chunk: F) -> Result<String>
 where
     F: FnMut(StreamChunk) -> Result<()>,
 {
-    let mut accumulated = String::new();
-    let mut data_buffer = String::new();
-
-    for raw_line in body.split('\n') {
-        // Tolerate CRLF framing.
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-
-        if line.is_empty() {
-            if !data_buffer.is_empty() {
-                process_event(&data_buffer, &mut on_chunk, &mut accumulated)?;
-                data_buffer.clear();
-            }
-            continue;
-        }
-
-        if let Some(rest) = line.strip_prefix("data:") {
-            let data = rest.trim_matches([' ', '\t']);
-            if data == "[DONE]" {
-                on_chunk(StreamChunk::done())?;
-                continue;
-            }
-            data_buffer.push_str(data);
-            data_buffer.push('\n');
-        }
-        // `event:` and comment lines carry no payload; the JSON shape alone
-        // distinguishes the two dialects, exactly as in Zig.
-    }
-
-    if !data_buffer.is_empty() {
-        process_event(&data_buffer, &mut on_chunk, &mut accumulated)?;
-    }
-
+    let (text, _) = parse_body(body, &mut on_chunk)?;
     on_chunk(StreamChunk::done())?;
-    Ok(accumulated)
+    Ok(text)
 }
 
-/// Interpret one accumulated `data:` payload.
-///
-/// Presence of `choices` selects the `OpenAI` shape; otherwise a top-level `delta`
-/// selects Anthropic's. This is the discriminator the Zig version used.
-fn process_event<F>(event_data: &str, on_chunk: &mut F, accumulated: &mut String) -> Result<()>
+/// Return a complete response for a single-output consumer such as the CLI.
+/// The end-of-input callback in [`parse_stream`] can also mark a truncated stream.
+/// Only a successful provider terminator may commit text to the caller.
+pub fn completion_text(body: &str) -> Result<String> {
+    let (text, complete) = parse_body(body, &mut |_| Ok(()))?;
+    if !complete || text.trim().is_empty() {
+        return Err(ConnectorError::InvalidResponse);
+    }
+    Ok(text)
+}
+
+fn parse_body<F>(body: &str, on_chunk: &mut F) -> Result<(String, bool)>
 where
     F: FnMut(StreamChunk) -> Result<()>,
 {
-    let trimmed = event_data.trim_matches([' ', '\t', '\n', '\r']);
-    if trimmed.is_empty() {
-        return Ok(());
+    if body.len() > crate::transport::MAX_RESPONSE_BYTES {
+        return Err(ConnectorError::InvalidResponse);
+    }
+    let mut accumulated = String::new();
+    let mut data_buffer = String::new();
+    let mut event = "";
+
+    // Include a final boundary for a frame with no trailing blank line.
+    for raw_line in body.split('\n').chain(std::iter::once("")) {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.is_empty() {
+            if process_event(event, &data_buffer, on_chunk, &mut accumulated)? {
+                return Ok((accumulated, true));
+            }
+            event = "";
+            data_buffer.clear();
+        } else if let Some(name) = line.strip_prefix("event:") {
+            event = name.trim();
+        } else if let Some(rest) = line.strip_prefix("data:") {
+            data_buffer.push_str(rest.trim_matches([' ', '\t']));
+            data_buffer.push('\n');
+        }
     }
 
+    Ok((accumulated, false))
+}
+
+fn failed(kind: &str) -> bool {
+    matches!(
+        kind.strip_prefix("response.").unwrap_or(kind),
+        "error" | "failed" | "cancelled" | "canceled" | "incomplete"
+    )
+}
+
+/// Interpret one payload and report whether this provider has finished.
+fn process_event<F>(
+    event: &str,
+    event_data: &str,
+    on_chunk: &mut F,
+    accumulated: &mut String,
+) -> Result<bool>
+where
+    F: FnMut(StreamChunk) -> Result<()>,
+{
+    if failed(event) {
+        return Err(ConnectorError::InvalidResponse);
+    }
+    let trimmed = event_data.trim_matches([' ', '\t', '\n', '\r']);
+    if trimmed.is_empty() {
+        // A bare message_stop is valid. Any attached payload still needs
+        // validation before previously accumulated text can be returned.
+        return Ok(event == "message_stop");
+    }
+    if trimmed == "[DONE]" && event != "message_stop" {
+        on_chunk(StreamChunk::done())?;
+        return Ok(true);
+    }
     let value: serde_json::Value =
         serde_json::from_str(trimmed).map_err(|_| ConnectorError::InvalidResponse)?;
     let Some(root) = value.as_object() else {
         return Err(ConnectorError::InvalidResponse);
     };
-
-    // Anthropic: no `choices`, a top-level `delta.text`.
-    if !root.contains_key("choices") {
-        if let Some(text) = root
-            .get("delta")
-            .and_then(|d| d.get("text"))
-            .and_then(serde_json::Value::as_str)
-            && !text.is_empty()
-        {
-            accumulated.push_str(text);
-            on_chunk(StreamChunk::delta(text))?;
-        }
-        return Ok(());
+    if value["type"].as_str().is_some_and(failed)
+        || !value["error"].is_null()
+        || (event == "message_stop" && value["type"] != "message_stop")
+    {
+        return Err(ConnectorError::InvalidResponse);
+    }
+    if value["type"] == "message_stop" {
+        return Ok(true);
     }
 
-    // OpenAI: choices[0].delta.content, with finish_reason terminating.
-    let Some(choice) = root
-        .get("choices")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|choices| choices.first())
-    else {
-        return Ok(());
+    let (delta, field, finished) = if let Some(choices) = root.get("choices") {
+        let choices = choices.as_array().ok_or(ConnectorError::InvalidResponse)?;
+        let Some(choice) = choices.first() else {
+            return Ok(false); // Usage-only frame.
+        };
+        if !choice.is_object() || !choice["error"].is_null() {
+            return Err(ConnectorError::InvalidResponse);
+        }
+        let finished = match &choice["finish_reason"] {
+            serde_json::Value::Null => false,
+            serde_json::Value::String(reason) if !reason.trim().is_empty() && !failed(reason) => {
+                true
+            }
+            _ => return Err(ConnectorError::InvalidResponse),
+        };
+        (&choice["delta"], "content", finished)
+    } else {
+        (&value["delta"], "text", false)
     };
-    let Some(content) = choice
-        .get("delta")
-        .and_then(|d| d.get("content"))
-        .and_then(serde_json::Value::as_str)
-    else {
-        return Ok(());
-    };
-
-    // A present-but-null finish_reason means "still going"; any other value ends
-    // the stream. Absent entirely also means still going.
-    let finished = choice
-        .get("finish_reason")
-        .is_some_and(|reason| !reason.is_null());
-
-    if !content.is_empty() {
-        accumulated.push_str(content);
-        on_chunk(StreamChunk::delta(content))?;
+    if !(delta.is_null() || delta.is_object())
+        || !(delta[field].is_null() || delta[field].is_string())
+    {
+        return Err(ConnectorError::InvalidResponse);
+    }
+    if let Some(text) = delta[field].as_str().filter(|s| !s.is_empty()) {
+        accumulated.push_str(text);
+        on_chunk(StreamChunk::delta(text))?;
     }
     if finished {
+        // Preserve the choice-level completion notification in addition to
+        // the final stream notification expected by existing consumers.
         on_chunk(StreamChunk::done())?;
     }
-    Ok(())
+    Ok(finished)
 }
 
 /// Parse an SSE body, collecting deltas without a caller-supplied sink.
@@ -167,6 +194,95 @@ pub fn collect_stream(body: &str) -> Result<Vec<StreamChunk>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c12_no_deltas_after_terminal_markers() {
+        for marker in [
+            "data: [DONE]",
+            "event: message_stop",
+            "data: {\"type\":\"message_stop\"}",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
+        ] {
+            let body = format!(
+                "data: {{\"delta\":{{\"text\":\"first\"}}}}\n\n{marker}\n\ndata: {{\"delta\":{{\"text\":\"later\"}}}}\n\n"
+            );
+            assert_eq!(deltas(&body), ["first"]);
+            assert_eq!(completion_text(&body).unwrap(), "first");
+        }
+    }
+
+    #[test]
+    fn c12_commits_only_complete_text_and_preserves_repeated_tokens() {
+        let body = concat!(
+            "data: {\"delta\":{\"text\":\"ha\"}}\n\n",
+            "data: {\"delta\":{\"text\":\"ha\"}}\n\n"
+        );
+        assert_eq!(completion_text(body), Err(ConnectorError::InvalidResponse));
+        for invalid in [
+            r#"{"type":"response.cancelled"}"#,
+            r#"{"delta":{"text":[]}}"#,
+            r#"{"choices":[{"finish_reason":false}]}"#,
+            r#"{"choices":[{"error":{"code":1}}]}"#,
+        ] {
+            let failed = format!("{body}data: {invalid}\n\ndata: [DONE]\n\n");
+            assert_eq!(
+                completion_text(&failed),
+                Err(ConnectorError::InvalidResponse)
+            );
+        }
+        let valid = format!("{body}event: message_stop\n\nevent: message_stop\n\n");
+        assert_eq!(completion_text(&valid).unwrap(), "haha");
+    }
+
+    #[test]
+    fn c12_error_frames_never_surface_payloads_or_continue() {
+        for frame in [
+            "event: error\ndata: {}",
+            "data: {\"type\":\"error\"}",
+            "data: {\"error\":{\"message\":\"fixture\"}}",
+        ] {
+            let body = format!("{frame}\n\ndata: {{\"delta\":{{\"text\":\"late\"}}}}\n\n");
+            assert_eq!(
+                parse_stream(&body, |_| Ok(())),
+                Err(ConnectorError::InvalidResponse)
+            );
+        }
+    }
+
+    #[test]
+    fn c12_refuses_oversize_body_before_delivering_any_payload() {
+        let mut body = String::from("data: {\"delta\":{\"text\":\"early\"}}\n\n");
+        body.push_str(&" ".repeat(10 * 1024 * 1024));
+        assert_eq!(
+            parse_stream(&body, |_| panic!("oversized stream reached sink")),
+            Err(ConnectorError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn c12_stop_event_validates_its_payload_before_success() {
+        for tail in [
+            "not-json",
+            r#"{"type":"error"}"#,
+            r#"{"type":"message_stop","error":{"message":"failed"}}"#,
+            r#"{"delta":{"text":"invalid stop"}}"#,
+        ] {
+            let body = format!(
+                "data: {{\"delta\":{{\"text\":\"first\"}}}}\n\nevent: message_stop\ndata: {tail}\n\n"
+            );
+            assert_eq!(collect_stream(&body), Err(ConnectorError::InvalidResponse));
+        }
+        let body = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        assert_eq!(collect_stream(body).unwrap(), [StreamChunk::done()]);
+    }
+
+    #[test]
+    fn c12_explicit_done_and_final_callback_remain_distinct() {
+        assert_eq!(
+            collect_stream("data: [DONE]\n\n").unwrap(),
+            [StreamChunk::done(), StreamChunk::done()]
+        );
+    }
 
     fn deltas(body: &str) -> Vec<String> {
         collect_stream(body)

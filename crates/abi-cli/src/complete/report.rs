@@ -6,6 +6,7 @@
 
 use std::fmt::Write as _;
 
+use abi_sea::LearnPersistenceStatus;
 use abi_wdbx::RecordId;
 
 /// Fields for the one-line-per-field completion metadata block.
@@ -16,8 +17,8 @@ pub(crate) struct MetaReport<'a> {
     pub(crate) escore: f32,
     pub(crate) audit_vetoed: bool,
     pub(crate) persisted: bool,
-    /// `(evidence_count, adapted, self_learn_cycle)` for a learning run.
-    pub(crate) learn: Option<(usize, bool, &'a str)>,
+    /// `(evidence_count, adapted, persistence_status)` for a learning run.
+    pub(crate) learn: Option<(usize, bool, LearnPersistenceStatus)>,
     pub(crate) kv: usize,
     pub(crate) vectors: usize,
     pub(crate) blocks: usize,
@@ -28,12 +29,21 @@ pub(crate) struct MetaReport<'a> {
     pub(crate) output: &'a str,
 }
 
+/// SEA saves router weights independently of the completion evidence.
+/// A skipped or uncertain evidence write alone says nothing about adaptation.
+fn learn_cycle(status: LearnPersistenceStatus, adapted: bool) -> &'static str {
+    match (status, adapted) {
+        (LearnPersistenceStatus::AuditRejected, _) => "audit-rejected",
+        (LearnPersistenceStatus::Disabled, false) => "persistence-disabled",
+        (LearnPersistenceStatus::Disabled, true) => "adaptation-only",
+        (LearnPersistenceStatus::OutcomeUnknown, false) => "write-unknown",
+        (LearnPersistenceStatus::OutcomeUnknown, true) => "adaptation+write-unknown",
+        (LearnPersistenceStatus::Committed, false) => "persistence+recall",
+        (LearnPersistenceStatus::Committed, true) => "persistence+adaptation+recall",
+    }
+}
+
 /// Render the local-completion metadata block.
-///
-/// The `self_learn_cycle` field states what actually happened: the full
-/// persistence+adaptation+recall cycle only completes when the learning write
-/// was committed. A skipped or unknown write must never be reported as a
-/// completed cycle.
 ///
 /// Every metadata field lives on the FIRST output line. The checked-in SEA
 /// learn smoke (`.agents/skills/sea-learn-loop/learn.sh` and its `.claude`
@@ -46,8 +56,9 @@ pub(crate) struct MetaReport<'a> {
 pub(crate) fn render_local(report: &MetaReport<'_>) -> String {
     let mut out = String::new();
     let learn_fields = match report.learn {
-        Some((evidence_count, adapted, cycle)) => format!(
-            " learn=true evidence_count={evidence_count} adapted={adapted} self_learn_cycle={cycle} recall_ready={}",
+        Some((evidence_count, adapted, status)) => format!(
+            " learn=true evidence_count={evidence_count} adapted={adapted} self_learn_cycle={} recall_ready={}",
+            learn_cycle(status, adapted),
             if evidence_count > 0 {
                 "yes"
             } else {

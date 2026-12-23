@@ -179,7 +179,7 @@ fn recall_eligible(
     limit: usize,
     candidate_limit: usize,
     search_ceiling: usize,
-    mut eligible: impl FnMut(RecordId) -> bool,
+    eligible: Option<&dyn Fn(RecordId) -> bool>,
 ) -> (Vec<RecalledCandidate>, Option<i64>) {
     let snapshot = store.snapshot();
     let mut block_timestamp_by_query = std::collections::BTreeMap::new();
@@ -195,16 +195,19 @@ fn recall_eligible(
     let mut search_limit = candidate_limit;
 
     loop {
-        let Ok(hits) = store.search(embedding, search_limit) else {
+        let results = match eligible {
+            Some(admit) => store.search_eligible(embedding, search_limit, admit),
+            None => store.search(embedding, search_limit),
+        };
+        let Ok(hits) = results else {
             break;
         };
         for hit in hits {
             if !seen_ids.insert(hit.id) {
                 continue;
             }
-            // Scope/revocation gates run before metadata scoring so foreign or
-            // revoked members cannot fill the candidate pool or skew recency.
-            if !eligible(hit.id) {
+            // Recheck at the metadata boundary using the same immutable owner view.
+            if eligible.is_some_and(|admit| !admit(hit.id)) {
                 continue;
             }
             let key = format!("completion:{}", hit.id);
@@ -251,20 +254,20 @@ pub fn gather_evidence_with_plan(
     limit: usize,
     plan: &QueryPlan,
 ) -> EvidenceContext {
-    gather_evidence_with_plan_and_eligibility(store, input, limit, plan, |_| true)
+    gather_evidence_with_plan_and_eligibility(store, input, limit, plan, None)
 }
 
 /// Gather evidence under an explicit plan, dropping ineligible ids before ranking.
 ///
-/// The eligibility predicate is evaluated on search hits before metadata parse,
-/// scoring, candidate selection, or prompt packing. Used by governed scoped recall.
+/// The optional predicate runs before vector scoring and candidate truncation.
+/// Callers without a membership projection retain the ordinary index path.
 #[must_use]
 pub(crate) fn gather_evidence_with_plan_and_eligibility(
     store: &VersionedStore,
     input: &str,
     limit: usize,
     plan: &QueryPlan,
-    eligible: impl FnMut(RecordId) -> bool,
+    eligible: Option<&dyn Fn(RecordId) -> bool>,
 ) -> EvidenceContext {
     if input.is_empty() {
         return EvidenceContext::default();
@@ -277,9 +280,8 @@ pub(crate) fn gather_evidence_with_plan_and_eligibility(
     }
 
     let embedding = text_embedding(input);
-    // Start with a bounded over-fetch. If missing, out-of-scope, revoked, or
-    // audit-rejected hits exhaust it, retry once at the same hard search ceiling
-    // rather than letting those records hide eligible evidence inside the pool.
+    // Retry once at the hard ceiling if missing metadata or audit-rejected
+    // completions exhaust the first set of eligible hits.
     let search_ceiling = store_vectors.min(MAX_EVIDENCE_LIMIT);
     let (recalled, latest_timestamp_ms) = recall_eligible(
         store,

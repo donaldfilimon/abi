@@ -72,7 +72,7 @@ pub fn seal(public_key: &[u8; 32], context: &[u8], plaintext: &[u8]) -> Result<S
         return Err(Error::Invalid);
     }
     let key = <Kem as hpke::Kem>::PublicKey::from_bytes(public_key).map_err(|_| Error::Denied)?;
-    let (enc, ciphertext) = hpke::single_shot_seal::<Aead, Kdf, Kem, _>(
+    let (enc, ciphertext) = hpke::single_shot_seal_with_rng::<Aead, Kdf, Kem>(
         &hpke::OpModeS::Base,
         &key,
         b"abi.relay.hpke.v1",

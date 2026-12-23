@@ -454,7 +454,7 @@ fn frontmost_mismatch_after_click_is_uncertain_not_retried() {
     assert_eq!(log.lock().unwrap().clicks.len(), 1);
 }
 
-/// Documents that capture/click/type remain unsupported on MacDesktop until a
+/// Documents that capture/click/type remain unsupported on `MacDesktop` until a
 /// pinned safe native path exists. Run by hand: `-- --ignored native_mac`.
 #[cfg(target_os = "macos")]
 #[test]
@@ -473,7 +473,7 @@ fn native_mac_capture_click_type_remain_unsupported() {
     );
 }
 
-/// Inspect via MacDesktop frontmost; changes nothing. Run by hand.
+/// Inspect via `MacDesktop` frontmost; changes nothing. Run by hand.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "reads frontmost bundle via MacDesktop"]

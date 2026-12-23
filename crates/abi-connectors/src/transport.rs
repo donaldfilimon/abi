@@ -20,14 +20,39 @@
 
 use crate::connector::{ConnectorConfig, ConnectorError, Response, Result, TransportMode};
 use crate::url::{join_url, map_status};
+use std::fmt;
+
+pub(crate) const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
+
+/// The local bridge must never route prompts through a remote endpoint or proxy.
+/// Use the same URI parser as the HTTP client, including its authority rules.
+pub(crate) fn is_loopback_url(url: &str) -> bool {
+    let Ok(uri) = url.parse::<http::Uri>() else {
+        return false;
+    };
+    crate::url::require_https_base_url(url).is_ok()
+        && uri.authority().is_some_and(|authority| {
+            !authority.as_str().contains('@')
+                && (authority.host().eq_ignore_ascii_case("localhost")
+                    || matches!(authority.host(), "127.0.0.1" | "[::1]"))
+        })
+}
 
 /// One HTTP header.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Header {
     /// Header name.
     pub name: String,
     /// Header value.
     pub value: String,
+}
+
+impl fmt::Debug for Header {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Header")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Header {
@@ -42,7 +67,7 @@ impl Header {
 }
 
 /// A request the transport should issue.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     /// HTTP method.
     pub method: Method,
@@ -56,6 +81,15 @@ pub struct Request {
     pub body: Option<String>,
     /// Request deadline.
     pub timeout: std::time::Duration,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The HTTP methods the connectors use.
@@ -203,14 +237,18 @@ mod live {
 
     impl Transport for HttpTransport {
         fn execute(&self, request: &Request) -> Result<Response> {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
+            let config = ureq::Agent::config_builder()
                 .timeout_global(Some(request.timeout))
                 // Redirects are disabled deliberately: following one from an
                 // HTTPS base URL to an http:// location would send the API key
                 // in cleartext, defeating require_https_base_url.
-                .max_redirects(0)
-                .build()
-                .into();
+                .max_redirects(0);
+            let config = if super::is_loopback_url(&request.url) {
+                config.proxy(None)
+            } else {
+                config
+            };
+            let agent: ureq::Agent = config.build().into();
 
             // GET and POST builders are distinct types in ureq
             // (`RequestBuilder<WithoutBody>` vs `<WithBody>`), so the two paths
@@ -258,6 +296,9 @@ mod live {
             map_status(status)?;
             let body = response
                 .body_mut()
+                .with_config()
+                .limit(super::MAX_RESPONSE_BYTES as u64)
+                .lossy_utf8(false)
                 .read_to_string()
                 .map_err(|_| ConnectorError::ReadFailed)?;
             Ok(Response { status, body })

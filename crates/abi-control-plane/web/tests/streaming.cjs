@@ -35,3 +35,33 @@ test('logout stops a pending watch response from restoring private job metadata'
   b.watch.listeners.click(); vm.runInContext('stopWatching()', b.context); await tick();
   assert.equal(b.timers.length, 0);
 });
+test('a scheduled watch stops before sending another request after sign-out', async () => {
+  const b = await browser([{ receipt: { binding: { job_id: 'job' }, state: 'queued' } }]);
+  b.watch.listeners.click(); await tick();
+  await b.element('logout').listeners.click();
+  b.timers.shift()(); await tick();
+  assert.equal(b.requests.filter(p => p === '/v1/jobs/job').length, 1);
+  assert.match(b.element('message').textContent, /Sign in/);
+});
+test('a late pair preview, cancellation and failure cannot restore a retired account', async () => {
+  const b = await browser([]);
+  const pending = new Map();
+  b.context.fetch = url => new Promise(resolve => pending.set(url, resolve));
+  b.element('code').value = 'disposable';
+  b.element('pair').listeners.submit({ preventDefault() {} });
+  const cancel = b.created.find(n => n.textContent === 'Cancel');
+  cancel.listeners.click();
+  b.watch.listeners.click();
+  const logout = b.element('logout').listeners.click();
+  pending.get('/v1/logout')({ ok: true, status: 204 });
+  await logout;
+  pending.get('/v1/enrollments/claim')({ ok: true, json: async () => ({ tenant: 'prior' }) });
+  pending.get('/v1/jobs/job/cancel')({ ok: true, json: async () => ({ binding: { job_id: 'job' }, state: 'cancelled' }) });
+  pending.get('/v1/jobs/job')({ ok: false, status: 401 });
+  await tick();
+  assert.equal(b.element('code').value, '');
+  assert.equal(b.element('preview').textContent, '');
+  assert.equal(b.element('preview').hidden, true);
+  assert.match(b.element('job-job').children[0].textContent, /dispatched/);
+  assert.match(b.element('message').textContent, /^Sign in/);
+});

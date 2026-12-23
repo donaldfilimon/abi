@@ -8,6 +8,8 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 cd "$REPO_ROOT"
+# Default to an in-memory store; set ABI_WDBX_PATH to open another.
+export ABI_WDBX_PATH="${ABI_WDBX_PATH:-:memory:}"
 ABI="$REPO_ROOT/target/debug/abi"
 PORT="${1:-8095}"
 PORT2=$((PORT + 1))

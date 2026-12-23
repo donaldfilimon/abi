@@ -219,3 +219,158 @@ async fn tcp_case(cancel_on_frame: bool, recovered_cancel: bool) {
     .await
     .expect("bounded cooperative cancellation acceptance timed out");
 }
+
+fn durable_job(
+    cert: &crate::NodeCertificate,
+    authority: &[u8; 32],
+    prompt: &str,
+) -> crate::DurableSubmission {
+    let input = InferenceJob {
+        prompt: prompt.into(),
+        tokens: 32,
+        model: "local-echo-v1".into(),
+    };
+    let submission = prepare_job(
+        cert,
+        authority,
+        &RelayKey::generate().unwrap(),
+        &input,
+        now().unwrap(),
+    )
+    .unwrap();
+    let delivery =
+        crate::DeliveryPolicy::for_submission(&submission, submission.binding.submitted_at + 86400)
+            .unwrap();
+    crate::DurableSubmission {
+        submission,
+        delivery,
+    }
+}
+
+async fn submit_durable(
+    f: &Fixture,
+    user: &Browser,
+    job: &crate::DurableSubmission,
+) -> crate::JobReceipt {
+    let response = request(
+        &f.app,
+        "POST",
+        "/v2/jobs",
+        &user.cookie,
+        Some(&job.submission.binding.audience),
+        Some(&user.csrf),
+        Some(serde_json::to_value(job).unwrap()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_value(json(response).await).unwrap()
+}
+
+#[tokio::test]
+async fn duplicate_request_is_refused_before_outbox_write() {
+    Box::pin(check_conflicting_history()).await;
+}
+
+async fn check_conflicting_history() {
+    use crate::{DurableRelayRuntime, FileRelayOutbox, OutboxLimits, RelayRuntime};
+    use abi_worker::{FileControlStore, FileControlStoreLimits};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = fixture_with_origin(format!("http://{}", listener.local_addr().unwrap())).await;
+    let user = browser(&f, "repeat").await;
+    let (cert, key, enc) = enroll(&f, &user, 90).await;
+    let host = f.app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, host).await.unwrap() });
+    let authority = f.authority.lock().unwrap().public_key();
+    let client = RelayClient::new(cert.clone(), key.clone(), true).unwrap();
+    let provider = Arc::new(Gated::new(true));
+    let control = f.dir.path().join("control.log");
+    let outbox = f.dir.path().join("outbox.sqlite");
+    let local = runtime(&f, &cert, &key, enc, "control.log");
+    let worker = DurableRelayRuntime::new(
+        local,
+        FileRelayOutbox::create(&outbox, OutboxLimits::default()).unwrap(),
+    )
+    .unwrap();
+    let reopen = || {
+        let local = RelayRuntime::new(
+            cert.clone(),
+            key.clone(),
+            RelayKey::from_seed(&[91; 32]).unwrap(),
+            authority,
+            "local-echo-v1",
+            FileControlStore::open(&control, FileControlStoreLimits::default()).unwrap(),
+            now().unwrap(),
+        )
+        .unwrap();
+        DurableRelayRuntime::new(
+            local,
+            FileRelayOutbox::open(&outbox, OutboxLimits::default()).unwrap(),
+        )
+    };
+    let job = |prompt: &str| durable_job(&cert, &authority, prompt);
+    let original = job("first");
+    let first_id = submit_durable(&f, &user, &original).await.binding.job_id;
+    let (worker, result) = client.run_durable_once(worker, provider.clone()).await;
+    assert_eq!(result.unwrap().unwrap().state, "completed");
+    let history_digest = || Sha256::digest(std::fs::read(&control).unwrap());
+    let saved = history_digest();
+    assert_eq!(
+        submit_durable(&f, &user, &original).await.state,
+        "completed"
+    );
+
+    let duplicate = submit_durable(&f, &user, &job("first"))
+        .await
+        .binding
+        .job_id;
+    assert_ne!(duplicate, first_id);
+    let (worker, result) = client.run_durable_once(worker, provider.clone()).await;
+    assert!(matches!(result, Err(Error::Denied)));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(saved, history_digest());
+    assert!(worker.outbox.entry(&duplicate).unwrap().is_none());
+    drop(worker);
+
+    let mut worker = reopen().unwrap();
+    let summary = client
+        .recover_pending(&mut worker, now().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(summary.restored, 1);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    let next = submit_durable(&f, &user, &job("second"))
+        .await
+        .binding
+        .job_id;
+    let (mut worker, result) = client.run_durable_once(worker, provider.clone()).await;
+    let completed = result.unwrap().unwrap();
+    assert_eq!(completed.binding.job_id, next);
+    assert_eq!(completed.state, "completed");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+    // Recreate a historical conflict in this disposable outbox. Startup
+    // must preserve it and fail closed, even across repeated attempts.
+    let old = submit_durable(&f, &user, &job("first"))
+        .await
+        .binding
+        .job_id;
+    let offer = client
+        .exchange(crate::NodeAction::Poll, now().unwrap())
+        .await
+        .unwrap();
+    let dispatch = offer.dispatch.unwrap();
+    assert_eq!(dispatch.submission.binding.job_id, old);
+    worker
+        .outbox
+        .prepare(&dispatch, &offer.delivery.unwrap())
+        .unwrap();
+    drop(worker);
+    for _ in 0..2 {
+        assert!(matches!(reopen(), Err(Error::Denied)));
+        let journal = FileRelayOutbox::open(&outbox, OutboxLimits::default()).unwrap();
+        assert!(journal.entry(&old).unwrap().is_some());
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    server.abort();
+}

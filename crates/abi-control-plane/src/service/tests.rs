@@ -39,7 +39,7 @@ async fn fixture() -> Fixture {
 async fn fixture_with_origin(origin: String) -> Fixture {
     fixture_with_operator(origin, None).await
 }
-async fn fixture_with_operator(origin: String, operator: Option<[u8; 32]>) -> Fixture {
+async fn fixture_issuer(origin: String) -> (OidcConfig, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = Issuer {
         redirect_origin: origin.clone(),
@@ -49,8 +49,10 @@ async fn fixture_with_operator(origin: String, operator: Option<[u8; 32]>) -> Fi
     let issuer_app = Router::new()
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/jwks", get(jwks))
-        .route("/token", post(token))
-        .with_state(issuer.clone());
+        .route("/token", post(token));
+    #[cfg(target_os = "macos")]
+    let issuer_app = issuer_app.route("/authorize", get(browser_ui::choose_fixture_account));
+    let issuer_app = issuer_app.with_state(issuer.clone());
     let task = tokio::spawn(async move {
         axum::serve(listener, issuer_app).await.unwrap();
     });
@@ -61,6 +63,10 @@ async fn fixture_with_operator(origin: String, operator: Option<[u8; 32]>) -> Fi
         origin,
         loopback_development: true,
     };
+    (config, task)
+}
+async fn fixture_with_operator(origin: String, operator: Option<[u8; 32]>) -> Fixture {
+    let (config, task) = fixture_issuer(origin).await;
     let oidc = Oidc::discover(config).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(
@@ -214,17 +220,26 @@ async fn login_flow(f: &Fixture, subject: &str, bad: &str) -> (String, String) {
     let url =
         oauth2::url::Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
     let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-    assert_eq!(query["code_challenge_method"], "S256");
-    let code=B64.encode(serde_json::to_vec(&serde_json::json!({"sub":subject,"nonce":query["nonce"],"challenge":query["code_challenge"],"bad":bad})).unwrap());
-    let mut callback = oauth2::url::Url::parse("http://127.0.0.1:3000/auth/callback").unwrap();
-    callback
-        .query_pairs_mut()
-        .append_pair("state", &query["state"])
-        .append_pair("code", &code);
+    let callback = fixture_callback("http://127.0.0.1:3000", &query, subject, bad);
     (
         format!("{}?{}", callback.path(), callback.query().unwrap()),
         cookie.to_owned(),
     )
+}
+fn fixture_callback(
+    origin: &str,
+    query: &std::collections::HashMap<String, String>,
+    subject: &str,
+    bad: &str,
+) -> oauth2::url::Url {
+    assert_eq!(query["code_challenge_method"], "S256");
+    let code=B64.encode(serde_json::to_vec(&serde_json::json!({"sub":subject,"nonce":query["nonce"],"challenge":query["code_challenge"],"bad":bad})).unwrap());
+    let mut callback = oauth2::url::Url::parse(&format!("{origin}/auth/callback")).unwrap();
+    callback
+        .query_pairs_mut()
+        .append_pair("state", &query["state"])
+        .append_pair("code", &code);
+    callback
 }
 async fn login(f: &Fixture, subject: &str, bad: &str) -> Response {
     let (path, cookie) = login_flow(f, subject, bad).await;
@@ -638,6 +653,10 @@ async fn verify_logout(f: &Fixture, alice: &Browser) {
 mod relay;
 
 mod a6_queue_http;
+#[cfg(target_os = "macos")]
+mod browser_ui;
+#[cfg(target_os = "macos")]
+mod installed_ui;
 
 mod streaming;
 

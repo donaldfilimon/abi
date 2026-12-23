@@ -76,6 +76,9 @@ pub fn normalize_input(input: &str) -> String {
         .to_owned()
 }
 /// Compose only already-authorized evidence; this function grants no authority.
+/// For a principal-scoped read, use
+/// [`TrustedScopeStore::prepare_turn`](crate::scoped::TrustedScopeStore::prepare_turn)
+/// to check the query and compose the request in one operation.
 #[must_use]
 pub fn prepare_turn(normalized: &str, model: &str, evidence: &EvidenceContext) -> PreparedTurn {
     let profile = route_profile(normalized);

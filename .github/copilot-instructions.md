@@ -38,7 +38,7 @@ classifier. See `docs/contracts/external-claims-audit.mdx`.
 
 ## Workflow
 
-1. Read `tasks/lessons.md` and `tasks/todo.md`.
+1. Read `AGENTS.md` and the active plan it names.
 2. Inspect `git status --short --branch` and preserve unrelated dirty work.
 3. Make a focused change in the owning crate.
 4. Run a focused test through `./tools/cargo.sh`.

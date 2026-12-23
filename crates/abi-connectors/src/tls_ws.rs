@@ -12,6 +12,7 @@
 #![cfg(feature = "live")]
 #![allow(clippy::module_name_repetitions)]
 
+use crate::discord_gateway::GatewayRead;
 use crate::discord_ws::{
     Frame, WsError, build_handshake_request, encode_masked_text_frame, key_b64_from_seed,
     try_parse_server_frame,
@@ -22,7 +23,7 @@ use rustls::pki_types::ServerName;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Errors from TLS + WebSocket connect / I/O.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,17 +189,30 @@ impl<S: Read + Write> WsClient<S> {
 
     /// Read the next text frame, auto-responding to pings.
     pub fn read_text(&mut self) -> Result<Option<String>, TlsWsError> {
+        match self.read_text_with(|stream, buf| stream.read(buf).map(Some))? {
+            GatewayRead::Message(text) => Ok(Some(text)),
+            GatewayRead::Closed => Ok(None),
+            GatewayRead::HeartbeatDue => unreachable!("untimed read"),
+        }
+    }
+
+    // The same decoder handles timed and untimed reads. A timer interrupt
+    // leaves the incomplete frame in read_buf for the following read.
+    fn read_text_with(
+        &mut self,
+        mut read: impl FnMut(&mut S, &mut [u8]) -> std::io::Result<Option<usize>>,
+    ) -> Result<GatewayRead, TlsWsError> {
         loop {
             match try_parse_server_frame(&self.read_buf)? {
                 Some((Frame::Text(payload), n)) => {
                     self.read_buf.drain(..n);
                     let s = String::from_utf8(payload)
                         .map_err(|e| TlsWsError::Ws(format!("non-utf8 text: {e}")))?;
-                    return Ok(Some(s));
+                    return Ok(GatewayRead::Message(s));
                 }
                 Some((Frame::Close, n)) => {
                     self.read_buf.drain(..n);
-                    return Ok(None);
+                    return Ok(GatewayRead::Closed);
                 }
                 Some((Frame::Ping(payload), n)) => {
                     self.read_buf.drain(..n);
@@ -228,13 +242,14 @@ impl<S: Read + Write> WsClient<S> {
                 }
                 None => {
                     let mut tmp = [0_u8; 4096];
-                    let n = self
-                        .stream
-                        .read(&mut tmp)
-                        .map_err(|e| TlsWsError::Ws(e.to_string()))?;
+                    let Some(n) = read(&mut self.stream, &mut tmp)
+                        .map_err(|e| TlsWsError::Ws(e.to_string()))?
+                    else {
+                        return Ok(GatewayRead::HeartbeatDue);
+                    };
                     if n == 0 {
                         return if self.read_buf.is_empty() {
-                            Ok(None)
+                            Ok(GatewayRead::Closed)
                         } else {
                             Err(TlsWsError::Ws("incomplete frame at eof".into()))
                         };
@@ -418,6 +433,37 @@ impl crate::discord_gateway::GatewayTransport for DiscordTlsTransport {
             .map_err(|e| crate::discord_gateway::GatewayError::Transport(e.to_string()))
     }
 
+    fn read_until(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<GatewayRead, crate::discord_gateway::GatewayError> {
+        use std::io::ErrorKind;
+
+        self.client
+            .read_text_with(|stream, buf| {
+                // Recompute after each partial frame and control frame. Socket
+                // timeouts alone restart on every read and can starve the timer.
+                loop {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Ok(None);
+                    }
+                    stream.sock.set_read_timeout(Some(left))?;
+                    match stream.read(buf) {
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                ErrorKind::TimedOut
+                                    | ErrorKind::WouldBlock
+                                    | ErrorKind::Interrupted
+                            ) => {}
+                        other => return other.map(Some),
+                    }
+                }
+            })
+            .map_err(|e| crate::discord_gateway::GatewayError::Transport(e.to_string()))
+    }
+
     fn send_text(
         &mut self,
         text: &str,
@@ -438,12 +484,24 @@ impl crate::discord_gateway::GatewayTransport for DiscordTlsTransport {
             crate::discord_gateway::API_BASE
         );
         let body = serde_json::json!({ "content": content }).to_string();
-        let result = ureq::post(&url)
+        // Bounded, because this runs on the gateway thread, and no redirects:
+        // following one would send the bot token to another address.
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .max_redirects(0)
+            .build()
+            .into();
+        let result = agent
+            .post(&url)
             .header("Authorization", &format!("Bot {}", self.token))
             .header("Content-Type", "application/json")
             .send(&body);
         match result {
-            Ok(_) => Ok(()),
+            Ok(response) if response.status().is_success() => Ok(()),
+            Ok(response) => Err(crate::discord_gateway::GatewayError::Transport(format!(
+                "reply was not accepted: HTTP {}",
+                response.status().as_u16()
+            ))),
             Err(e) => Err(crate::discord_gateway::GatewayError::Transport(
                 e.to_string(),
             )),
@@ -601,6 +659,9 @@ pub fn try_twilio_media_connect(
 }
 
 #[cfg(test)]
+mod heartbeat_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rustls::ServerConfig;
@@ -609,7 +670,7 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
-    fn test_cert() -> (CertificateDer<'static>, PrivateKeyDer<'static>, Vec<u8>) {
+    pub(super) fn test_cert() -> (CertificateDer<'static>, PrivateKeyDer<'static>, Vec<u8>) {
         let key_pair = rcgen::KeyPair::generate().expect("key");
         let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
             .expect("params")

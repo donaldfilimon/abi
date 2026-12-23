@@ -11,6 +11,9 @@ fn directory() -> tempfile::TempDir {
     d
 }
 fn fixture() -> (Dispatch, SignedDeliveryPolicy, SigningKey) {
+    fixture_at(1)
+}
+fn fixture_at(submitted_at: i64) -> (Dispatch, SignedDeliveryPolicy, SigningKey) {
     let key = SigningKey::from_bytes(&[7; 32]);
     let reply = RelayKey::generate().unwrap();
     let binding = JobBinding {
@@ -21,8 +24,8 @@ fn fixture() -> (Dispatch, SignedDeliveryPolicy, SigningKey) {
         tenant_id: uuid::Uuid::new_v4().to_string(),
         node_id: uuid::Uuid::new_v4().to_string(),
         capability: "model.infer".into(),
-        expires_at: 300,
-        submitted_at: 1,
+        expires_at: submitted_at + 299,
+        submitted_at,
         max_result_bytes: 65536,
         reply_key: reply.public_key(),
     };
@@ -36,7 +39,7 @@ fn fixture() -> (Dispatch, SignedDeliveryPolicy, SigningKey) {
         binding,
     };
     let policy = SignedDeliveryPolicy::sign(
-        DeliveryPolicy::for_submission(&submission, 86401).unwrap(),
+        DeliveryPolicy::for_submission(&submission, submitted_at + 86400).unwrap(),
         &key,
     )
     .unwrap();
@@ -90,6 +93,107 @@ fn exclusive_create_reopen_retains_exact_packets_and_expiry_tombstone() {
             .any(|w| w == b"delta-canary")
     );
 }
+fn one_slot() -> OutboxLimits {
+    // Space for exactly one reserved job, but multiple retained identities.
+    OutboxLimits {
+        database_bytes: 1024 * 1024 + 65536,
+        ..OutboxLimits::default()
+    }
+}
+
+#[test]
+fn interrupted_expiry_keeps_packets_and_reservation_together_until_retry() {
+    let d = directory();
+    let path = d.path().join("outbox.sqlite");
+    let (dispatch, policy, key) = fixture();
+    let binding = &dispatch.submission.binding;
+    let id = &binding.job_id;
+    let deadline = policy.policy.until_unix_s;
+    let (other, other_policy, _) = fixture_at(deadline - 1);
+    let mut out = FileRelayOutbox::create(&path, one_slot()).unwrap();
+    out.prepare(&dispatch, &policy).unwrap();
+    let frame = StreamFrame::seal(binding, 0, b"committed-prefix", &key).unwrap();
+    out.append_frame(id, &frame, &"a".repeat(64)).unwrap();
+    let before = encode(&out.entry(id).unwrap().unwrap()).unwrap();
+    out.expire(deadline - 1).unwrap();
+    assert!(matches!(
+        out.prepare(&other, &other_policy),
+        Err(Error::Full)
+    ));
+    out.store
+        .db
+        .execute_batch(
+            "CREATE TEMP TRIGGER stop_release BEFORE UPDATE OF reserved ON entries
+         WHEN NEW.reserved=0 BEGIN SELECT RAISE(ABORT, 'interrupted release'); END;",
+        )
+        .unwrap();
+    assert!(out.expire(deadline).is_err());
+    assert!(out.poisoned());
+    drop(out);
+
+    let mut out = FileRelayOutbox::open(&path, one_slot()).unwrap();
+    assert!(
+        encode(&out.entry(id).unwrap().unwrap()).unwrap() == before,
+        "failed release changed the saved outbox entry"
+    );
+    assert!(out.entries(deadline).unwrap().is_empty());
+    assert!(matches!(
+        out.prepare(&other, &other_policy),
+        Err(Error::Full)
+    ));
+    out.expire(deadline).unwrap();
+    drop(out);
+
+    let mut out = FileRelayOutbox::open(&path, one_slot()).unwrap();
+    let tombstone = out.entry(id).unwrap().unwrap();
+    assert!(tombstone.expired && tombstone.packets.is_empty());
+    let payload = &tombstone.dispatch.submission.payload;
+    assert_eq!(tombstone.plaintext_digests, Vec::<String>::new());
+    assert_eq!(payload.ciphertext, Vec::<u8>::new());
+    assert_eq!(payload.encapsulated_key, Vec::<u8>::new());
+    assert!(out.prepare(&dispatch, &policy).is_err());
+    assert!(out.append_frame(id, &frame, &"a".repeat(64)).is_err());
+    out.prepare(&other, &other_policy).unwrap();
+}
+
+#[test]
+fn legacy_interrupted_expiry_releases_only_the_expired_reservation() {
+    let d = directory();
+    let path = d.path().join("outbox.sqlite");
+    let (dispatch, policy, _) = fixture();
+    let id = &dispatch.submission.binding.job_id;
+    let deadline = policy.policy.until_unix_s;
+    let (other, other_policy, _) = fixture_at(deadline);
+    let mut out = FileRelayOutbox::create(&path, one_slot()).unwrap();
+    out.prepare(&dispatch, &policy).unwrap();
+    out.expire(deadline).unwrap();
+    let tombstone = encode(&out.entry(id).unwrap().unwrap()).unwrap();
+    // The old first commit stored the tombstone with its reservation still charged.
+    out.store
+        .db
+        .execute(
+            "UPDATE entries SET reserved=?1 WHERE job=?2",
+            params![i64::try_from(one_slot().job_bytes).unwrap(), id],
+        )
+        .unwrap();
+    drop(out);
+
+    let mut out = FileRelayOutbox::open(&path, one_slot()).unwrap();
+    out.expire(deadline).unwrap();
+    out.expire(deadline).unwrap();
+    out.prepare(&other, &other_policy).unwrap();
+    drop(out);
+    let mut out = FileRelayOutbox::open(&path, one_slot()).unwrap();
+    assert_eq!(encode(&out.entry(id).unwrap().unwrap()).unwrap(), tombstone);
+    assert!(out.prepare(&dispatch, &policy).is_err());
+    out.expire(deadline).unwrap();
+    let (third, third_policy, _) = fixture_at(deadline);
+    assert!(matches!(
+        out.prepare(&third, &third_policy),
+        Err(Error::Full)
+    ));
+}
+
 #[test]
 fn frame_order_conflict_reservation_and_missing_file_refuse() {
     let d = directory();

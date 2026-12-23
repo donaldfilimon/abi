@@ -12,7 +12,8 @@ function browser() {
   return { context, handlers, element, requests };
 }
 async function upload(value) {
-  const b = browser(); b.element('job-file').files = [{ size: 1024, text: async () => JSON.stringify(value) }];
+  const b = browser(); await new Promise(setImmediate);
+  b.element('job-file').files = [{ size: 1024, text: async () => JSON.stringify(value) }];
   b.handlers.get('submit-job:submit')({ preventDefault() {} });
   await new Promise(resolve => setImmediate(resolve)); return b;
 }

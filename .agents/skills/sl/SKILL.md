@@ -6,8 +6,8 @@ description: >-
   check skill health or failure rate, review skills for staleness or broken file
   references, propose or apply fixes for a broken skill, or see recent skill
   runs, past amendments, or detection stats. Do NOT use to author a new skill
-  (use create-skill), to answer Grok configuration questions (use help), or to
-  propagate skills to other CLIs (use sync-clis).
+  or to answer Grok configuration
+  questions (use help).
 ---
 
 # sl (skill-loop)
